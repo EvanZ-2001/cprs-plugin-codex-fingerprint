@@ -56,6 +56,90 @@ pub struct Record {
     pub samples: Vec<Sample>,
     pub attribution: Option<Attribution>,
     pub usage: Usage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspection: Option<InspectionOrigin>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct InspectionOrigin {
+    pub plan_id: String,
+    pub round_id: String,
+    pub group_ids: Vec<String>,
+}
+
+pub async fn json_load<T: serde::de::DeserializeOwned + Default>(
+    host: &HostClient,
+    namespace: &str,
+    key: &str,
+) -> Result<(T, Option<u64>), PluginFault> {
+    let (r, _): (StateGetResult, _) = host::metadata(
+        host,
+        "host.state.get",
+        &StateGetRequest {
+            namespace: namespace.into(),
+            key: key.into(),
+        },
+        Vec::new(),
+    )
+    .await?;
+    match r.record {
+        Some(r) => Ok((
+            serde_json::from_value(r.value).map_err(|_| host::invalid())?,
+            Some(r.version),
+        )),
+        None => Ok((T::default(), None)),
+    }
+}
+
+pub async fn json_put<T: Serialize>(
+    host: &HostClient,
+    namespace: &str,
+    key: &str,
+    value: &T,
+    version: Option<u64>,
+) -> Result<u64, PluginFault> {
+    let value = serde_json::to_value(value).map_err(|_| host::invalid())?;
+    if serde_json::to_vec(&value)
+        .map_err(|_| host::invalid())?
+        .len()
+        > 250_000
+    {
+        return Err(PluginFault::new(
+            ErrorCode::Capacity,
+            "巡检状态达到存储上限",
+        ));
+    }
+    let (r, _): (StatePutResult, _) = host::metadata(
+        host,
+        "host.state.put",
+        &StatePutRequest {
+            namespace: namespace.into(),
+            key: key.into(),
+            value,
+            expected_version: version,
+        },
+        Vec::new(),
+    )
+    .await?;
+    Ok(r.version)
+}
+
+pub async fn json_delete(host: &HostClient, namespace: &str, key: &str) -> Result<(), PluginFault> {
+    let (_, v): (serde_json::Value, _) = json_load(host, namespace, key).await?;
+    if let Some(expected_version) = v {
+        let _: (gateway_plugin_sdk::call::host::StateDeleteResult, _) = host::metadata(
+            host,
+            "host.state.delete",
+            &gateway_plugin_sdk::call::host::StateDeleteRequest {
+                namespace: namespace.into(),
+                key: key.into(),
+                expected_version,
+            },
+            Vec::new(),
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 impl Record {

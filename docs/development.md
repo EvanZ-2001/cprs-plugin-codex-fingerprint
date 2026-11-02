@@ -24,11 +24,11 @@ PLUGIN_CLI="$PWD/.tools/bin/cpr-plugin" bash scripts/package
 
 - `detector`：固定算法、成套参数校验与模型别名归一；金样比较误差上限 1e-9
 - `context` / `model`：完整上下文与指定账号的受管模型流，保留取消、超时和有限重试
-- `jobs`：手动队列、全局六并发及每账号互斥
+- `jobs`：手动/巡检共用队列、全局六挑战并发及每账号互斥
 - `storage`：宿主私有状态，索引与 gzip 压缩详情分开，精确版本写入；每账号最多二十次
 - `api`：管理页面接口与只读账号/分组目录，清空有范围校验
 
-清单声明 `management` 与 `maintenance`，无请求中间件、调度策略或账号修改能力处理器。`maintenance` 只为手动队列提供有效的宿主回调生命周期，不创建定时检测或自有账号资源。没有任务时不请求模型。
+清单声明 `management` 与 `maintenance`，无请求中间件、调度策略或账号修改能力处理器。`maintenance` 提供队列执行与计划到期检查；每次最多消费6个账号，下一次维护取得新的宿主权限快照。不创建自有账号、Key或分组，没有手动任务和已到期计划时不请求模型。
 
 状态每个命名空间受宿主 16 MiB 总量、每值 256 KiB 限制；达到容量时显式报错，不静默截断详情。账号删除后其历史仍在宿主实例私有数据中，页面只显示现有账号；删除插件实例会删除其全部私有数据，停用会保留。
 
@@ -54,3 +54,15 @@ PLUGIN_CLI="$PWD/.tools/bin/cpr-plugin" bash scripts/package
 先生成并测试新版本包，再通过宿主安装和切换。不要用不同内容覆盖已发布版本。停用插件可以停止任务并保留历史；需要回退时使用宿主版本切换，不恢复整库覆盖其他业务数据。
 
 升级检测库时同时更新算法、模型列表、挑战、校准与固定金样，并在历史中记录新检测器哈希。不能只添加模型名称或把另一项目的模型库套进现有算法。
+
+## v0.2.0 巡检与通知
+
+`inspection`以宿主私有inspections/catalog保存最多20计划，rounds保存每计划最近20轮摘要，使用版本写入和进程内互斥。轮次及下一触发时间先落盘，再把使用确定性record ID的账号任务入队；重启把未完成轮次标记中断，不恢复模型队列。下一次时间按保存的锚点向前跨越全部错过周期，避免补跑。维护阶段和管理员操作共用同一状态机。
+
+每轮通过key_facts获取非空显式分组，遍历完整账号facts分页，再用check_access取授权账号并去重；不直接查询宿主数据库。队列内每个挑战复核Key启用/分组绑定，实际模型请求继续走宿主执行/额度/计费。对话期间修改Key绑定使本轮剩余挑战失败，下一轮动态跟随新绑定。这里只保证每轮权限快照和宿主请求准入，不声称多次查询构成数据库事务。
+
+Telegram配置由宿主握手注入；secretFields仅为telegramBotToken，telegramProxyUrl按用户要求作为普通配置。独立reqwest客户端显式直连或指定代理，关闭环境代理、重定向及底层自动重试，TLS正常验证；不打印Reqwest原始错误。Host HTTP合同无独立proxy参数，因此这里使用trustedProcess允许的独立客户端。取消父调用时终止通知未来；发送前落盘sending，跨调用/重启遗留sending转为unknown，需人工核对后重试。确认可重试错误最多3次，每次维护最多3条通知。
+
+新增管理接口：GET api/inspection；POST api/inspection/save、api/inspection/action、api/inspection/key、api/telegram/test。保存/操作携带expectedVersion用于多页冲突检查。action为enable/pause/run/stop/delete/retry，retry额外携带roundId。新计划保存为暂停；“run”复用定时路径准备/提交，但不修改定时间隔。
+
+历史Record增加可选inspection字段，旧数据缺省为None，不修改原两命名空间schema。**回退限制**：新inspections/rounds有数据后，宿主拒绝降级到未声明它们的0.1.0。优先停用插件并保全状态；需手动功能时使用声明相同命名空间的修复包。直接降级须另行导出/审核清理新命名空间，不删除原历史，不恢复旧库覆盖其他业务数据。安装后尚未创建新状态时可以切回原包。

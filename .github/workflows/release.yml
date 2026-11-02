@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '发行标签，例如 v0.1.0'
+        description: '已推送的发行标签，例如 v0.2.0'
         required: true
         type: string
 permissions:
@@ -15,6 +15,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1
@@ -31,10 +33,29 @@ jobs:
       - run: cargo clippy --manifest-path backend/Cargo.toml --all-targets --locked -- -D warnings
       - run: cargo test --manifest-path backend/Cargo.toml --locked
       - name: Check version
-        run: test "${RELEASE_TAG}" = "v$(node -p "require('./plugin.json').version")"
+        run: |
+          python3 - <<'PY'
+          import json, os, tomllib
+          version = json.load(open('plugin.json'))['version']
+          assert os.environ['RELEASE_TAG'] == 'v' + version
+          assert json.load(open('frontend/package.json'))['version'] == version
+          assert tomllib.load(open('backend/Cargo.toml', 'rb'))['package']['version'] == version
+          lock = tomllib.load(open('backend/Cargo.lock', 'rb'))
+          assert next(p['version'] for p in lock['package'] if p['name'] == 'cprs-plugin-codex-fingerprint') == version
+          PY
       - run: cargo install --locked --git https://github.com/zyycn/codex-proxy-rs.git --rev 7a32c6cec206939d6ecf97ea5d29fc1fdbeec3cf codex-proxy-plugin-cli --root .tools
       - run: PLUGIN_CLI="$PWD/.tools/bin/cpr-plugin" bash scripts/package
+      - name: Check Linux ABI
+        run: |
+          python3 - <<'PY'
+          import re, subprocess
+          binary = 'backend/target/x86_64-unknown-linux-gnu/release/cprs-plugin-codex-fingerprint'
+          symbols = subprocess.check_output(['objdump', '-T', binary], text=True)
+          versions = {tuple(map(int, v.split('.'))) for v in re.findall(r'\(GLIBC_([\d.]+)\)', symbols)}
+          assert versions and max(versions) <= (2, 34), f'Unsupported GLIBC requirement: {max(versions)}'
+          print('Highest GLIBC requirement:', '.'.join(map(str, max(versions))))
+          PY
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$RELEASE_TAG" dist/*.tar.gz dist/*.sha256 --title "$RELEASE_TAG" --notes-file release/notes.md
+        run: gh release create "$RELEASE_TAG" dist/*.tar.gz dist/*.sha256 --verify-tag --title "$RELEASE_TAG" --notes-file release/notes.md

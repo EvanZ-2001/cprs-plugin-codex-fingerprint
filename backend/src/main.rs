@@ -1,4 +1,4 @@
-//! 插件进程入口，仅在管理员提交任务后调用模型
+//! 插件进程入口，配置来自宿主握手；启用的巡检由维护调用驱动。
 use gateway_plugin_sdk::{
     CallBudgets, Stage,
     client::{PluginSession, SessionConfig},
@@ -16,7 +16,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         (Stage::Management, 120000),
         (Stage::Maintenance, 7200000),
     ]))?;
-    let plugin = cprs_plugin_codex_fingerprint::plugin()?;
+    let plugin = cprs_plugin_codex_fingerprint::plugin_with_configuration(
+        session.handshake().configuration.clone(),
+    )?;
     session.run(plugin).await?;
     Ok(())
 }

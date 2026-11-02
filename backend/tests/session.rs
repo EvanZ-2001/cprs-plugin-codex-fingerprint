@@ -22,11 +22,21 @@ struct FakeHost {
     body: Vec<u8>,
     account_count: usize,
     execution_accounts: Vec<String>,
+    key_groups: Option<Vec<String>>,
+    key_enabled: Option<bool>,
+    denied_accounts: Vec<String>,
+    duplicate_account: bool,
 }
 impl FakeHost {
     fn callback(&mut self, method: &str, params: &Value, payload: &[u8]) -> support::CallbackReply {
         let query: Value = serde_json::from_slice(payload).unwrap_or(Value::Null);
         match method {
+            "host.data.keys.get" => Ok((json!({}), serde_json::to_vec(&json!({"schema_version":1,"client_key_id":"test-key","enabled":self.key_enabled.unwrap_or(true),"group_ids":self.key_groups.clone().unwrap_or_else(||vec!["test-group".into()])})).unwrap())),
+            "host.data.accounts.list" => {
+                let mut accounts=(0..self.account_count.max(1)).map(|i| json!({"account_id":if i==0{"test-account".to_owned()}else{format!("test-account-{}",i+1)},"provider_id":"openai","name":"模拟账号","email":null,"group_ids":[],"enabled":true,"updated_at_ms":0})).collect::<Vec<_>>();
+                if self.duplicate_account { accounts.push(accounts[0].clone()); }
+                Ok((json!({}),serde_json::to_vec(&json!({"schema_version":1,"accounts":accounts,"next_cursor":null})).unwrap()))
+            }
             "host.keys.list" => Ok((
                 json!({"keys":[{"id":"test-key","name":"测试 Key","enabled":true}],"next_cursor":null}),
                 vec![],
@@ -59,7 +69,7 @@ impl FakeHost {
             }
             "host.data.access.check" => {
                 assert_eq!(query["client_key_id"], "test-key");
-                Ok((json!({}),serde_json::to_vec(&json!({"schema_version":1,"client_key_id":"test-key","accounts":query["account_ids"].as_array().unwrap().iter().map(|id|json!({"account_id":id,"allowed":self.allowed})).collect::<Vec<_>>()})).unwrap()))
+                Ok((json!({}),serde_json::to_vec(&json!({"schema_version":1,"client_key_id":"test-key","accounts":query["account_ids"].as_array().unwrap().iter().map(|id|json!({"account_id":id,"allowed":self.allowed && !self.denied_accounts.iter().any(|a| id.as_str()==Some(a))})).collect::<Vec<_>>()})).unwrap()))
             }
             "host.state.get" => {
                 let record=self.state.get(&format!("{}:{}",params["namespace"].as_str().unwrap(),params["key"].as_str().unwrap())).map(|(version,value)|json!({"version":version,"schema_version":1,"value":value}));
@@ -338,4 +348,234 @@ async fn batch_pins_each_account_and_defaults_to_serial_challenges() {
         assert_eq!(record["status"], "completed");
         assert_eq!(record["concurrency"], 1);
     }
+}
+
+async fn create_plan(peer: &mut Peer, fake: &mut FakeHost) -> String {
+    let v = fake.state.get("inspections:catalog").map(|x| x.0);
+    let (status,result)=peer.api("POST","api/inspection/save",Some(json!({"id":null,"expectedVersion":v,"name":"三组巡检","clientKeyId":"test-key","model":"gpt-6.1-sol","intervalHours":6,"concurrency":1,"notify":false})),|m,p,b|fake.callback(m,p,b)).await;
+    assert_eq!(status, 200, "{result}");
+    result["id"].as_str().unwrap().into()
+}
+async fn plan_action(peer: &mut Peer, fake: &mut FakeHost, id: &str, action: &str) -> (u64, Value) {
+    let v = fake.state.get("inspections:catalog").map(|x| x.0);
+    peer.api(
+        "POST",
+        "api/inspection/action",
+        Some(json!({"id":id,"action":action,"expectedVersion":v})),
+        |m, p, b| fake.callback(m, p, b),
+    )
+    .await
+}
+async fn maintain(peer: &mut Peer, fake: &mut FakeHost) {
+    let reply = peer
+        .call_with(
+            "plugin.reconcile",
+            Stage::Maintenance,
+            json!({}),
+            vec![],
+            |m, p, b| fake.callback(m, p, b),
+        )
+        .await;
+    support::result(&reply);
+}
+#[tokio::test]
+async fn inspection_follows_all_groups_deduplicates_and_enforces_access() {
+    let mut peer = Peer::start().await;
+    let mut fake = FakeHost {
+        allowed: true,
+        account_count: 3,
+        key_groups: Some(vec!["g3".into(), "g1".into(), "g2".into()]),
+        duplicate_account: true,
+        denied_accounts: vec!["test-account-3".into()],
+        ..Default::default()
+    };
+    let id = create_plan(&mut peer, &mut fake).await;
+    assert_eq!(
+        fake.state["inspections:catalog"].1["plans"][0]["enabled"],
+        false
+    );
+    assert_eq!(plan_action(&mut peer, &mut fake, &id, "run").await.0, 200);
+    assert_eq!(plan_action(&mut peer, &mut fake, &id, "run").await.0, 409);
+    maintain(&mut peer, &mut fake).await;
+    assert_eq!(fake.executions, 6);
+    let round_id = fake.state["inspections:catalog"].1["plans"][0]["rounds"][0]
+        .as_str()
+        .unwrap();
+    let r = &fake.state[&format!("rounds:{round_id}")].1;
+    assert_eq!(r["groupIds"], json!(["g1", "g2", "g3"]));
+    assert_eq!(r["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(r["status"], "completed");
+    // 下一轮新绑定与新增账号直接生效，不依赖后台账号facts中的缺失group_ids。
+    fake.key_groups = Some(vec!["g4".into()]);
+    fake.account_count = 4;
+    fake.denied_accounts = vec![
+        "test-account".into(),
+        "test-account-2".into(),
+        "test-account-3".into(),
+    ];
+    assert_eq!(plan_action(&mut peer, &mut fake, &id, "run").await.0, 200);
+    maintain(&mut peer, &mut fake).await;
+    assert_eq!(fake.executions, 9);
+    assert_eq!(
+        fake.execution_accounts
+            .iter()
+            .filter(|s| s.as_str() == "test-account-4")
+            .count(),
+        3
+    );
+}
+#[tokio::test]
+async fn schedule_waits_for_due_and_does_not_replay_after_restart() {
+    let mut peer = Peer::start().await;
+    let mut fake = FakeHost {
+        allowed: true,
+        ..Default::default()
+    };
+    let id = create_plan(&mut peer, &mut fake).await;
+    assert_eq!(
+        plan_action(&mut peer, &mut fake, &id, "enable").await.0,
+        200
+    );
+    let next = fake.state["inspections:catalog"].1["plans"][0]["nextAt"]
+        .as_i64()
+        .unwrap();
+    assert!((21595..=21605).contains(&(next - chrono::Utc::now().timestamp())));
+    maintain(&mut peer, &mut fake).await;
+    assert_eq!(fake.executions, 0);
+    fake.state.get_mut("inspections:catalog").unwrap().1["plans"][0]["nextAt"] =
+        json!(chrono::Utc::now().timestamp() - 1);
+    maintain(&mut peer, &mut fake).await;
+    assert_eq!(fake.executions, 3);
+    maintain(&mut peer, &mut fake).await;
+    assert_eq!(fake.executions, 3);
+    fake.state.get_mut("inspections:catalog").unwrap().1["plans"][0]["nextAt"] =
+        json!(chrono::Utc::now().timestamp() - 86400);
+    drop(peer);
+    let mut peer = Peer::start().await;
+    maintain(&mut peer, &mut fake).await;
+    assert_eq!(fake.executions, 3);
+    assert!(
+        fake.state["inspections:catalog"].1["plans"][0]["nextAt"]
+            .as_i64()
+            .unwrap()
+            > chrono::Utc::now().timestamp()
+    );
+}
+#[tokio::test]
+async fn revoked_or_unbound_key_pauses_without_calls_and_no_global_fallback() {
+    for groups in [Some(Vec::new()), Some(vec!["test-group".into()])] {
+        let mut peer = Peer::start().await;
+        let mut fake = FakeHost {
+            allowed: true,
+            ..Default::default()
+        };
+        let id = create_plan(&mut peer, &mut fake).await;
+        plan_action(&mut peer, &mut fake, &id, "enable").await;
+        fake.key_enabled = Some(groups.as_ref().is_some_and(Vec::is_empty));
+        fake.key_groups = groups;
+        fake.state.get_mut("inspections:catalog").unwrap().1["plans"][0]["nextAt"] =
+            json!(chrono::Utc::now().timestamp() - 1);
+        maintain(&mut peer, &mut fake).await;
+        assert_eq!(fake.executions, 0);
+        assert_eq!(
+            fake.state["inspections:catalog"].1["plans"][0]["enabled"],
+            false
+        );
+        assert!(fake.state["inspections:catalog"].1["plans"][0]["pausedReason"].is_string());
+    }
+}
+#[tokio::test]
+async fn interrupted_round_is_not_resubmitted_and_cancel_does_not_touch_manual_jobs() {
+    let mut peer = Peer::start().await;
+    let mut fake = FakeHost {
+        allowed: true,
+        ..Default::default()
+    };
+    let id = create_plan(&mut peer, &mut fake).await;
+    plan_action(&mut peer, &mut fake, &id, "run").await;
+    drop(peer);
+    let mut peer = Peer::start().await;
+    maintain(&mut peer, &mut fake).await;
+    assert_eq!(fake.executions, 0);
+    let rid = fake.state["inspections:catalog"].1["plans"][0]["rounds"][0]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        fake.state[&format!("rounds:{rid}")].1["status"],
+        "interrupted"
+    );
+    plan_action(&mut peer, &mut fake, &id, "run").await;
+    plan_action(&mut peer, &mut fake, &id, "stop").await;
+    maintain(&mut peer, &mut fake).await;
+    assert_eq!(fake.executions, 0);
+}
+#[tokio::test]
+async fn key_rebound_after_queue_prevents_execution_until_next_round() {
+    let mut peer = Peer::start().await;
+    let mut fake = FakeHost {
+        allowed: true,
+        ..Default::default()
+    };
+    let id = create_plan(&mut peer, &mut fake).await;
+    plan_action(&mut peer, &mut fake, &id, "run").await;
+    fake.key_groups = Some(vec!["new-group".into()]);
+    maintain(&mut peer, &mut fake).await;
+    assert_eq!(fake.executions, 0);
+    plan_action(&mut peer, &mut fake, &id, "run").await;
+    maintain(&mut peer, &mut fake).await;
+    assert_eq!(fake.executions, 3);
+}
+
+#[tokio::test]
+async fn stopping_busy_inspection_does_not_cancel_existing_manual_detection() {
+    let mut peer = Peer::start().await;
+    let mut fake = FakeHost {
+        allowed: true,
+        ..Default::default()
+    };
+    let id = create_plan(&mut peer, &mut fake).await;
+    peer.api("POST", "api/run", Some(run("test-group")), |m, p, b| {
+        fake.callback(m, p, b)
+    })
+    .await;
+    plan_action(&mut peer, &mut fake, &id, "run").await;
+    plan_action(&mut peer, &mut fake, &id, "stop").await;
+    maintain(&mut peer, &mut fake).await;
+    assert_eq!(fake.executions, 3);
+    assert_eq!(
+        fake.state["history:test-account"].1["records"][0]["status"],
+        "completed"
+    );
+}
+
+#[tokio::test]
+async fn overlapping_plans_share_account_mutex_and_stale_edits_are_rejected() {
+    let mut peer = Peer::start().await;
+    let mut fake = FakeHost {
+        allowed: true,
+        ..Default::default()
+    };
+    let first = create_plan(&mut peer, &mut fake).await;
+    let old = fake.state["inspections:catalog"].0;
+    let second = create_plan(&mut peer, &mut fake).await;
+    let (status, _) = peer
+        .api(
+            "POST",
+            "api/inspection/action",
+            Some(json!({"id":first,"action":"enable","expectedVersion":old})),
+            |m, p, b| fake.callback(m, p, b),
+        )
+        .await;
+    assert_eq!(status, 409);
+    plan_action(&mut peer, &mut fake, &first, "run").await;
+    plan_action(&mut peer, &mut fake, &second, "run").await;
+    maintain(&mut peer, &mut fake).await;
+    assert_eq!(fake.executions, 3);
+    let rid = fake.state["inspections:catalog"].1["plans"][1]["rounds"][0]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        fake.state[&format!("rounds:{rid}")].1["entries"][0]["status"],
+        "busy"
+    );
 }

@@ -1,12 +1,44 @@
-import type { Record, Snapshot } from '../api/types'
+import type { InspectionSnapshot, Record, Snapshot } from '../api/types'
 import { applyTheme, createTheme } from '@codex-proxy/ui/theme'
 
 export function installPreview() {
   const record: Record = { id: 'demo-record', time: '2026-11-02T12:00:00Z', model: 'gpt-6.1-sol', status: 'completed', error: null, concurrency: 3, duration_ms: 18000, detector_revision: 'sha256:preview', usage: { input_tokens: 42000, output_tokens: 2400, reasoning_tokens: 0 }, samples: [{ prompt: '请凭第一反应写出 300 个整数（模拟数据）', instructions: '', text: '287, 43, 196, 8, 331, 154…（模拟数据）', expected_count: 300, parsed_numbers: 300, accepted: true, attempts: 1, error: null }], attribution: { decision: '', prediction: 'gpt-5.6-luna', prediction_name: 'gpt-5.6-luna', probability: 0.982, family_prediction_name: 'GPT', used_outputs: 3, results: [{ model: 'gpt-5.6-luna', display_name: 'gpt-5.6-luna', family_name: 'GPT', probability: 0.982, score: 2 }, { model: 'gpt-6-astra', display_name: 'gpt-6-astra/6.1-sol', family_name: 'GPT', probability: 0.018, score: 1 }] } }
   const snapshot: Snapshot = { groups: [{ id: 'demo-group', name: '示例订阅分组', enabled: true }], keys: [{ id: 'demo-key', name: '示例检测 Key', enabled: true }], accounts: [{ id: 'demo-1', name: '示例订阅账号 A', email: null, enabled: true, groupIds: ['demo-group'], records: [record], running: null }, { id: 'demo-2', name: '示例订阅账号 B', email: null, enabled: true, groupIds: ['demo-group'], records: [], running: null }], aliases: { 'gpt-6.1-sol': 'gpt-6-astra' }, storageError: null, detectorRevision: 'preview' }
+  const inspections: InspectionSnapshot = {
+    version: 1,
+    keyScopes: { 'demo-key': { groupIds: ['demo-group'], error: null } },
+    plans: [{ id: 'demo-plan', name: '订阅账号巡检', clientKeyId: 'demo-key', model: 'gpt-6.1-sol', intervalHours: 6, concurrency: 1, notify: true, enabled: true, nextAt: 1793649600, pausedReason: null, activeRound: null, rounds: ['demo-round'], outcomes: {} }],
+    rounds: [{ id: 'demo-round', planId: 'demo-plan', planName: '订阅账号巡检', model: 'gpt-6.1-sol', trigger: 'scheduled', startedAt: 1793628000, finishedAt: 1793628180, status: 'completed', groupIds: ['demo-group'], error: null, entries: [{ accountId: 'demo-1', name: '示例订阅账号 A', recordId: record.id, status: 'mismatch', prediction: 'gpt-5.6-luna', probability: 0.982, error: null, recovered: false }, { accountId: 'demo-2', name: '示例订阅账号 B', recordId: '', status: 'consistent', prediction: 'gpt-6-astra/6.1-sol', probability: 0.999, error: null, recovered: true }], notification: { status: 'sent', attempts: 1, next_at: 0, error: null } }],
+    telegram: { enabled: true, configured: true, proxyMode: 'proxy', error: null },
+  }
   applyTheme(document.documentElement, createTheme({ scheme: new URLSearchParams(location.search).get('theme') === 'dark' ? 'dark' : 'light' }))
   window.codexProxyPlugin = { version: 2, theme: 'light', async request(input) {
     let value: unknown = {}
+    if (input.path === 'api/inspection')
+      value = inspections
+    if (input.path === 'api/inspection/key')
+      value = { groupIds: ['demo-group'] }
+    if (input.path === 'api/telegram/test')
+      value = { sent: true }
+    if (input.path === 'api/inspection/save') {
+      const body = JSON.parse(input.body || '{}')
+      const plan = { ...body, id: body.id || `demo-${Date.now()}`, enabled: false, nextAt: 0, pausedReason: null, activeRound: null, rounds: [], outcomes: {} }
+      inspections.plans = [...inspections.plans.filter(p => p.id !== plan.id), plan]
+      inspections.version = (inspections.version || 0) + 1
+      value = { id: plan.id }
+    }
+    if (input.path === 'api/inspection/action') {
+      const body = JSON.parse(input.body || '{}')
+      const plan = inspections.plans.find(p => p.id === body.id)
+      if (plan && ['enable', 'pause'].includes(body.action)) {
+        plan.enabled = body.action === 'enable'
+        plan.nextAt = Date.now() / 1000 + plan.intervalHours * 3600
+      }
+      if (body.action === 'delete')
+        inspections.plans = inspections.plans.filter(p => p.id !== body.id)
+      inspections.version = (inspections.version || 0) + 1
+      value = { ok: true }
+    }
     if (input.path === 'api/snapshot')
       value = snapshot
     if (input.path === 'api/models')

@@ -18,6 +18,7 @@ fn retains_twenty_newest_and_updates_without_duplicating() {
                 samples: Vec::new(),
                 attribution: None,
                 usage: Usage::default(),
+                inspection: None,
             },
         );
     }

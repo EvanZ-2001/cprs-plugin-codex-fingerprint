@@ -1,4 +1,4 @@
-//! 仅处理管理员手动提交的检测队列，不生成任何定时检测任务
+//! 手动与巡检共用队列、账号互斥及挑战并发限制
 use crate::{
     detector, model,
     storage::{self, Record, Sample, Usage},
@@ -13,9 +13,9 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Instant,
 };
-use tokio::sync::{Mutex, Notify, Semaphore};
+use tokio::sync::{Mutex, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Serialize)]
@@ -30,6 +30,8 @@ pub struct Progress {
 pub struct Active {
     pub progress: Progress,
     pub cancel: CancellationToken,
+    pub record_id: String,
+    pub inspection_round: Option<String>,
 }
 pub struct Job {
     pub account: String,
@@ -42,7 +44,6 @@ pub struct Jobs {
     pub active: Mutex<HashMap<String, Active>>,
     queue: Mutex<VecDeque<Job>>,
     slots: Semaphore,
-    notify: Notify,
     pub mutation: Mutex<()>,
     pub storage_error: Mutex<Option<String>>,
 }
@@ -53,7 +54,6 @@ impl Default for Jobs {
             active: Mutex::new(HashMap::new()),
             queue: Mutex::new(VecDeque::new()),
             slots: Semaphore::new(6),
-            notify: Notify::new(),
             mutation: Mutex::new(()),
             storage_error: Mutex::new(None),
         }
@@ -69,13 +69,30 @@ impl Jobs {
         model: String,
         concurrency: usize,
     ) -> Result<bool, PluginFault> {
+        self.submit_inspection(host, account, key, model, concurrency, None)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn submit_inspection(
+        &self,
+        host: &HostClient,
+        account: String,
+        key: String,
+        model: String,
+        concurrency: usize,
+        inspection: Option<storage::InspectionOrigin>,
+    ) -> Result<bool, PluginFault> {
         let _guard = self.mutation.lock().await;
         if self.active.lock().await.contains_key(&account) {
             return Ok(false);
         }
         let cancel = CancellationToken::new();
         let record = Record {
-            id: uuid::Uuid::now_v7().to_string(),
+            id: inspection.as_ref().map_or_else(
+                || uuid::Uuid::now_v7().to_string(),
+                |o| inspection_record_id(&o.round_id, &account),
+            ),
             model: model.clone(),
             time: chrono::Utc::now().to_rfc3339(),
             status: "queued".into(),
@@ -86,11 +103,14 @@ impl Jobs {
             samples: Vec::new(),
             attribution: None,
             usage: Usage::default(),
+            inspection,
         };
         storage::update(host, &account, Some(&record)).await?;
         self.active.lock().await.insert(
             account.clone(),
             Active {
+                record_id: record.id.clone(),
+                inspection_round: record.inspection.as_ref().map(|o| o.round_id.clone()),
                 progress: Progress {
                     model,
                     done: 0,
@@ -107,7 +127,6 @@ impl Jobs {
             record,
             cancel,
         });
-        self.notify.notify_one();
         Ok(true)
     }
 
@@ -124,32 +143,30 @@ impl Jobs {
         count
     }
 
+    pub async fn cancel_round(&self, round: &str) {
+        for active in self.active.lock().await.values_mut() {
+            if active.inspection_round.as_deref() == Some(round) {
+                active.cancel.cancel();
+                active.progress.cancelling = true;
+            }
+        }
+    }
+
     pub async fn run(
         self: &Arc<Self>,
         host: HostClient,
         parent: CallCancellation,
     ) -> Result<(), PluginFault> {
-        // 宿主回调只能在存活的父调用中使用；maintenance 仅承担手动队列的后台生命周期
-        let started = Instant::now();
-        loop {
-            let batch: Vec<_> = {
-                let mut queue = self.queue.lock().await;
-                let count = queue.len().min(6);
-                queue.drain(..count).collect()
-            };
-            if batch.is_empty() {
-                tokio::select! {_=parent.cancelled()=>return Ok(()),_=self.notify.notified()=>continue,_=tokio::time::sleep(Duration::from_secs(15))=>return Ok(())}
-            }
-            stream::iter(batch)
-                .for_each_concurrent(6, |job| self.execute(&host, &parent, job))
-                .await;
-            if self.queue.lock().await.is_empty()
-                || started.elapsed() > Duration::from_secs(1800)
-                || parent.is_cancelled()
-            {
-                return Ok(());
-            }
-        }
+        // 宿主回调只能在存活的父调用中使用；每次维护最多消费一批，下一次取得新权限快照
+        let batch: Vec<_> = {
+            let mut queue = self.queue.lock().await;
+            let count = queue.len().min(6);
+            queue.drain(..count).collect()
+        };
+        stream::iter(batch)
+            .for_each_concurrent(6, |job| self.execute(&host, &parent, job))
+            .await;
+        Ok(())
     }
 
     async fn execute(&self, host: &HostClient, parent: &CallCancellation, mut job: Job) {
@@ -165,6 +182,19 @@ impl Jobs {
                 let permit =
                     tokio::select! {_=job.cancel.cancelled()=>None,p=self.slots.acquire()=>p.ok()};
                 let sample = if let Some(_permit) = permit {
+                    if let Some(origin) = &job.record.inspection
+                        && crate::inspection::check_scope(host, &job.key, Some(&origin.group_ids))
+                            .await
+                            .is_err()
+                    {
+                        return (
+                            index,
+                            Sample {
+                                error: Some("巡检Key已停用或分组绑定变化".into()),
+                                ..sample
+                            },
+                        );
+                    }
                     model::collect(
                         host,
                         &job.account,
@@ -282,6 +312,14 @@ impl Jobs {
         }
         Ok(history)
     }
+}
+
+pub fn inspection_record_id(round: &str, account: &str) -> String {
+    uuid::Uuid::new_v5(
+        &uuid::Uuid::NAMESPACE_OID,
+        format!("{round}/{account}").as_bytes(),
+    )
+    .to_string()
 }
 
 pub fn challenges() -> Vec<Sample> {

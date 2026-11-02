@@ -1,4 +1,4 @@
-import type { Record, Snapshot } from './types'
+import type { InspectionSnapshot, PlanForm, Record, Snapshot } from './types'
 
 async function request<T>(path: string, body?: unknown): Promise<T> {
   const host = window.codexProxyPlugin
@@ -12,6 +12,11 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
 }
 
 export const api = {
+  inspection: () => request<InspectionSnapshot>('api/inspection'),
+  savePlan: (body: PlanForm & { expectedVersion: number | null }) => request<{ id: string }>('api/inspection/save', body),
+  planAction: (id: string, action: string, expectedVersion: number | null, roundId?: string) => request('api/inspection/action', { id, action, expectedVersion, roundId }),
+  keyScope: (clientKeyId: string) => request<{ groupIds: string[] }>('api/inspection/key', { clientKeyId }),
+  testTelegram: () => request<{ sent: boolean }>('api/telegram/test', {}),
   snapshot: () => request<Snapshot>('api/snapshot'),
   models: (clientKeyId: string) => request<{ models: string[] }>('api/models', { clientKeyId }),
   run: (body: { accountIds: string[], groupId: string | null, clientKeyId: string, model: string, concurrency: number }) => request<{ started: number, busy: number }>('api/run', body),

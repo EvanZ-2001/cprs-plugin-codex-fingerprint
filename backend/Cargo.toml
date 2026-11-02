@@ -1,6 +1,6 @@
 [package]
 name = "cprs-plugin-codex-fingerprint"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99.1"
 license = "MIT"
@@ -21,6 +21,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 flate2 = "1"
 base64 = "0.23"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "socks"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [dev-dependencies]
 tokio = { version = "1.52.3", features = ["io-util", "process", "test-util"] }

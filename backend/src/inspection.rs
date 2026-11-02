@@ -1,0 +1,770 @@
+//! 按Key显式分组动态巡检；先持久化轮次再入队，重启不补跑。
+use crate::{
+    api, detector, host,
+    jobs::{Jobs, inspection_record_id},
+    storage::{self, InspectionOrigin, Record},
+    telegram::{Notification, Telegram},
+};
+use gateway_plugin_sdk::{
+    ErrorCode, PluginFault,
+    call::data::{AccessQuery, AccountFactsQuery, ClientKeyFactsQuery},
+    client::HostClient,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::atomic::{AtomicBool, Ordering},
+};
+use tokio::sync::Mutex;
+
+const MAX_PLANS: usize = 20;
+const KEEP_ROUNDS: usize = 20;
+const MAX_ACCOUNTS: usize = 200;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan {
+    pub id: String,
+    pub name: String,
+    pub client_key_id: String,
+    pub model: String,
+    pub interval_hours: u32,
+    pub concurrency: usize,
+    pub notify: bool,
+    pub enabled: bool,
+    pub next_at: i64,
+    pub paused_reason: Option<String>,
+    pub active_round: Option<String>,
+    pub rounds: Vec<String>,
+    pub outcomes: BTreeMap<String, String>,
+}
+#[derive(Default, Serialize, Deserialize)]
+pub struct Catalog {
+    pub plans: Vec<Plan>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Round {
+    pub id: String,
+    pub plan_id: String,
+    pub plan_name: String,
+    pub model: String,
+    pub trigger: String,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+    pub status: String,
+    pub group_ids: Vec<String>,
+    pub entries: Vec<Entry>,
+    pub error: Option<String>,
+    pub notification: Notification,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Entry {
+    pub account_id: String,
+    pub name: String,
+    pub record_id: String,
+    pub status: String,
+    pub prediction: Option<String>,
+    pub probability: Option<f64>,
+    pub error: Option<String>,
+    pub recovered: bool,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Save {
+    pub id: Option<String>,
+    pub expected_version: Option<u64>,
+    pub name: String,
+    pub client_key_id: String,
+    pub model: String,
+    pub interval_hours: u32,
+    pub concurrency: usize,
+    pub notify: bool,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Action {
+    pub id: String,
+    pub action: String,
+    pub expected_version: Option<u64>,
+    pub round_id: Option<String>,
+}
+
+pub struct Inspector {
+    lock: Mutex<()>,
+    initialized: AtomicBool,
+    pub telegram: Telegram,
+}
+impl Inspector {
+    pub fn new(configuration: Value) -> Self {
+        Self {
+            lock: Mutex::new(()),
+            initialized: AtomicBool::new(false),
+            telegram: Telegram::new(configuration),
+        }
+    }
+    async fn load(&self, h: &HostClient) -> Result<(Catalog, Option<u64>), PluginFault> {
+        storage::json_load(h, "inspections", "catalog").await
+    }
+    async fn put(&self, h: &HostClient, c: &Catalog, v: Option<u64>) -> Result<(), PluginFault> {
+        let (current, actual) = self.load(h).await?;
+        version(actual, v)?;
+        if serde_json::to_value(&current).map_err(|_| host::invalid())?
+            == serde_json::to_value(c).map_err(|_| host::invalid())?
+        {
+            return Ok(());
+        }
+        storage::json_put(h, "inspections", "catalog", c, v)
+            .await
+            .map(|_| ())
+    }
+    // 在首个管理或维护调用内恢复，避免新建计划被误当成上次进程的任务。
+    async fn initialize(&self, h: &HostClient) -> Result<(), PluginFault> {
+        if self.initialized.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let (mut c, v) = self.load(h).await?;
+        let now = now();
+        for p in &mut c.plans {
+            if p.enabled && p.next_at <= now {
+                p.next_at = advance(p.next_at, now, p.interval_hours);
+            }
+            for id in &p.rounds {
+                let (mut r, rv): (Round, _) = storage::json_load(h, "rounds", id).await?;
+                if r.id.is_empty() {
+                    continue;
+                }
+                let mut changed = false;
+                if r.status == "running" || r.status == "stopping" {
+                    r.status = "interrupted".into();
+                    r.finished_at = Some(now);
+                    r.error = Some("插件重启或配置更新中断本轮，未自动重跑".into());
+                    for e in &mut r.entries {
+                        if e.status == "queued" {
+                            e.status = "interrupted".into();
+                            e.error = r.error.clone();
+                        }
+                    }
+                    if p.notify {
+                        r.notification = Notification::pending(summary(&r));
+                    }
+                    changed = true;
+                }
+                if r.notification.status == "sending" {
+                    r.notification
+                        .apply(crate::telegram::Delivery::Unknown, now);
+                    changed = true;
+                }
+                if changed {
+                    storage::json_put(h, "rounds", id, &r, rv).await?;
+                }
+            }
+            p.active_round = None;
+        }
+        if !c.plans.is_empty() {
+            self.put(h, &c, v).await?;
+        }
+        self.initialized.store(true, Ordering::Release);
+        Ok(())
+    }
+    pub async fn snapshot(&self, h: &HostClient) -> Result<Value, PluginFault> {
+        let _lock = self.lock.lock().await;
+        self.initialize(h).await?;
+        let (c, v) = self.load(h).await?;
+        let mut rounds = Vec::new();
+        for p in &c.plans {
+            for id in p.rounds.iter().rev() {
+                let (mut r, _): (Round, _) = storage::json_load(h, "rounds", id).await?;
+                r.notification.text.clear();
+                rounds.push(r);
+            }
+        }
+        let mut scopes = BTreeMap::new();
+        for p in &c.plans {
+            if !scopes.contains_key(&p.client_key_id) {
+                let scope = match check_scope(h, &p.client_key_id, None).await {
+                    Ok(ids) => json!({"groupIds": ids, "error": null}),
+                    Err(_) => json!({"groupIds": [], "error": "Key不可用或没有显式分组"}),
+                };
+                scopes.insert(p.client_key_id.clone(), scope);
+            }
+        }
+        Ok(
+            json!({"plans":c.plans,"rounds":rounds,"version":v,"telegram":self.telegram.status(),"keyScopes":scopes}),
+        )
+    }
+    pub async fn save(&self, h: &HostClient, req: Save) -> Result<Value, PluginFault> {
+        if req.name.trim().is_empty()
+            || req.name.chars().count() > 80
+            || req.name.chars().any(char::is_control)
+            || !(1..=720).contains(&req.interval_hours)
+            || !api::valid_run(&req.model, req.concurrency, &["validate".into()])
+        {
+            return Err(invalid("名称1–80字，间隔1–720小时，每账号并发1–3"));
+        }
+        check_scope(h, &req.client_key_id, None).await?;
+        let _lock = self.lock.lock().await;
+        self.initialize(h).await?;
+        let (mut c, v) = self.load(h).await?;
+        version(v, req.expected_version)?;
+        let id = if let Some(id) = req.id {
+            let p = c
+                .plans
+                .iter_mut()
+                .find(|p| p.id == id)
+                .ok_or_else(|| invalid("计划不存在"))?;
+            if p.active_round.is_some() {
+                return Err(conflict("请先停止本轮再编辑计划"));
+            }
+            let scope_changed = p.client_key_id != req.client_key_id || p.model != req.model;
+            p.name = req.name.trim().into();
+            p.client_key_id = req.client_key_id;
+            p.model = req.model.trim().into();
+            p.interval_hours = req.interval_hours;
+            p.concurrency = req.concurrency;
+            p.notify = req.notify;
+            if scope_changed {
+                p.outcomes.clear();
+            }
+            if p.enabled {
+                p.next_at = now() + i64::from(p.interval_hours) * 3600;
+            }
+            p.paused_reason = None;
+            id
+        } else {
+            if c.plans.len() >= MAX_PLANS {
+                return Err(invalid("最多20个巡检计划"));
+            }
+            let id = uuid::Uuid::now_v7().to_string();
+            c.plans.push(Plan {
+                id: id.clone(),
+                name: req.name.trim().into(),
+                client_key_id: req.client_key_id,
+                model: req.model.trim().into(),
+                interval_hours: req.interval_hours,
+                concurrency: req.concurrency,
+                notify: req.notify,
+                enabled: false,
+                next_at: 0,
+                paused_reason: None,
+                active_round: None,
+                rounds: Vec::new(),
+                outcomes: BTreeMap::new(),
+            });
+            id
+        };
+        self.put(h, &c, v).await?;
+        Ok(json!({"id":id}))
+    }
+    pub async fn action(
+        &self,
+        h: &HostClient,
+        jobs: &Jobs,
+        req: Action,
+    ) -> Result<Value, PluginFault> {
+        let _lock = self.lock.lock().await;
+        self.initialize(h).await?;
+        let (mut c, v) = self.load(h).await?;
+        version(v, req.expected_version)?;
+        let p = c
+            .plans
+            .iter_mut()
+            .find(|p| p.id == req.id)
+            .ok_or_else(|| invalid("计划不存在"))?;
+        match req.action.as_str() {
+            "enable" => {
+                check_scope(h, &p.client_key_id, None).await?;
+                p.enabled = true;
+                p.next_at = now() + i64::from(p.interval_hours) * 3600;
+                p.paused_reason = None;
+            }
+            "pause" => {
+                p.enabled = false;
+            }
+            "stop" => {
+                if let Some(id) = &p.active_round {
+                    let (mut r, rv): (Round, _) = storage::json_load(h, "rounds", id).await?;
+                    jobs.cancel_round(id).await;
+                    r.status = "stopping".into();
+                    storage::json_put(h, "rounds", id, &r, rv).await?;
+                }
+            }
+            "run" => {
+                if p.active_round.is_some() {
+                    return Err(conflict("该计划已有一轮正在执行"));
+                }
+                let r = self.prepare(h, jobs, p, "manual").await?;
+                let id = r.id.clone();
+                p.active_round = Some(id.clone());
+                p.rounds.push(id);
+                self.put(h, &c, v).await?;
+                self.enqueue(
+                    h,
+                    jobs,
+                    &r,
+                    c.plans.iter().find(|p| p.id == req.id).unwrap(),
+                )
+                .await?;
+                return Ok(json!({"started":true,"roundId":r.id}));
+            }
+            "retry" => {
+                let id = req.round_id.ok_or_else(|| invalid("请选择轮次"))?;
+                if !p.rounds.contains(&id) {
+                    return Err(invalid("轮次不存在"));
+                }
+                let (mut r, rv): (Round, _) = storage::json_load(h, "rounds", &id).await?;
+                if !["failed", "unknown"].contains(&r.notification.status.as_str()) {
+                    return Err(invalid("该通知无需重试"));
+                }
+                r.notification = Notification::pending(r.notification.text.clone());
+                storage::json_put(h, "rounds", &id, &r, rv).await?;
+            }
+            "delete" => {
+                if p.active_round.is_some() {
+                    return Err(conflict("请先停止本轮"));
+                }
+                let ids = p.rounds.clone();
+                c.plans.retain(|p| p.id != req.id);
+                self.put(h, &c, v).await?;
+                for id in ids {
+                    storage::json_delete(h, "rounds", &id).await?;
+                }
+                return Ok(json!({"deleted":true}));
+            }
+            _ => return Err(invalid("未知计划操作")),
+        }
+        // 保存版本使多个页面上的重复操作得到明确冲突。
+        self.prune(h, &mut c).await?;
+        self.put(h, &c, v).await?;
+        Ok(json!({"ok":true}))
+    }
+    async fn prepare(
+        &self,
+        h: &HostClient,
+        jobs: &Jobs,
+        p: &Plan,
+        trigger: &str,
+    ) -> Result<Round, PluginFault> {
+        let group_ids = check_scope(h, &p.client_key_id, None).await?;
+        let mut cursor = None;
+        let mut accounts = Vec::new();
+        let mut seen = HashSet::new();
+        loop {
+            let page = h
+                .account_facts(AccountFactsQuery {
+                    provider_id: Some("openai".into()),
+                    cursor: cursor.clone(),
+                    limit: 200,
+                })
+                .await?;
+            for a in page.accounts {
+                if seen.insert(a.account_id.clone()) {
+                    accounts.push(a);
+                }
+            }
+            if page.next_cursor.is_none() {
+                break;
+            }
+            if cursor == page.next_cursor || seen.len() > 10000 {
+                return Err(invalid("账号目录分页异常或超过10000项"));
+            }
+            cursor = page.next_cursor;
+        }
+        let mut eligible = Vec::new();
+        for chunk in accounts.chunks(200) {
+            let access = h
+                .check_access(AccessQuery {
+                    client_key_id: p.client_key_id.clone(),
+                    account_ids: chunk.iter().map(|a| a.account_id.clone()).collect(),
+                    upstream_model: None,
+                })
+                .await?;
+            if access.accounts.len() != chunk.len() {
+                return Err(host::invalid());
+            }
+            for (a, b) in chunk.iter().zip(access.accounts) {
+                if b.account_id != a.account_id {
+                    return Err(host::invalid());
+                }
+                if b.allowed {
+                    eligible.push(a);
+                }
+            }
+        }
+        if eligible.len() > MAX_ACCOUNTS {
+            return Err(invalid("该Key范围超过200账号，请缩小绑定范围"));
+        }
+        let id = uuid::Uuid::now_v7().to_string();
+        let active = jobs.active.lock().await;
+        let entries = eligible
+            .iter()
+            .map(|a| Entry {
+                account_id: a.account_id.clone(),
+                name: a
+                    .name
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(100)
+                    .collect(),
+                record_id: inspection_record_id(&id, &a.account_id),
+                status: if !a.enabled {
+                    "disabled"
+                } else if active.contains_key(&a.account_id) {
+                    "busy"
+                } else {
+                    "queued"
+                }
+                .into(),
+                prediction: None,
+                probability: None,
+                error: None,
+                recovered: false,
+            })
+            .collect();
+        drop(active);
+        let r = Round {
+            id: id.clone(),
+            plan_id: p.id.clone(),
+            plan_name: p.name.clone(),
+            model: p.model.clone(),
+            trigger: trigger.into(),
+            started_at: now(),
+            status: "running".into(),
+            group_ids,
+            entries,
+            ..Round::default()
+        };
+        storage::json_put(h, "rounds", &id, &r, None).await?;
+        Ok(r)
+    }
+    async fn enqueue(
+        &self,
+        h: &HostClient,
+        jobs: &Jobs,
+        r: &Round,
+        p: &Plan,
+    ) -> Result<(), PluginFault> {
+        let (mut r, v): (Round, _) = storage::json_load(h, "rounds", &r.id).await?;
+        for e in &mut r.entries {
+            if e.status != "queued" {
+                continue;
+            }
+            let origin = InspectionOrigin {
+                plan_id: p.id.clone(),
+                round_id: r.id.clone(),
+                group_ids: r.group_ids.clone(),
+            };
+            match jobs
+                .submit_inspection(
+                    h,
+                    e.account_id.clone(),
+                    p.client_key_id.clone(),
+                    p.model.clone(),
+                    p.concurrency,
+                    Some(origin),
+                )
+                .await
+            {
+                Ok(true) => {}
+                Ok(false) => e.status = "busy".into(),
+                Err(_) => {
+                    e.status = "failed".into();
+                    e.error = Some("任务未能提交，未自动重跑".into());
+                }
+            }
+        }
+        storage::json_put(h, "rounds", &r.id, &r, v).await?;
+        Ok(())
+    }
+    pub async fn tick(
+        &self,
+        h: &HostClient,
+        jobs: &Jobs,
+        start_due: bool,
+    ) -> Result<(), PluginFault> {
+        let _lock = self.lock.lock().await;
+        self.initialize(h).await?;
+        let (mut c, mut v) = self.load(h).await?;
+        if c.plans.is_empty() {
+            return Ok(());
+        }
+        for p in &mut c.plans {
+            if let Some(id) = p.active_round.clone() {
+                let (mut r, rv): (Round, _) = storage::json_load(h, "rounds", &id).await?;
+                let active = jobs
+                    .active
+                    .lock()
+                    .await
+                    .iter()
+                    .map(|(id, a)| (id.clone(), a.record_id.clone()))
+                    .collect::<BTreeMap<_, _>>();
+                let mut pending = false;
+                for e in &mut r.entries {
+                    if e.status != "queued" {
+                        continue;
+                    }
+                    if active.get(&e.account_id) == Some(&e.record_id) {
+                        pending = true;
+                        continue;
+                    }
+                    let (history, _) = storage::load(h, &e.account_id).await?;
+                    if let Some(record) = history.records.iter().find(|x| x.id == e.record_id) {
+                        e.status = classify(record).into();
+                        e.error = record.error.clone();
+                        if let Some(a) = &record.attribution {
+                            e.prediction = Some(a.prediction_name.clone());
+                            e.probability = a.probability;
+                        }
+                    } else {
+                        e.status = "interrupted".into();
+                        e.error = Some("记录缺失，本轮未自动重跑".into());
+                    }
+                    e.recovered = e.status == "consistent"
+                        && p.outcomes
+                            .get(&e.account_id)
+                            .is_some_and(|s| s == "mismatch");
+                }
+                if !pending {
+                    r.status = if r.status == "stopping" {
+                        "cancelled"
+                    } else {
+                        "completed"
+                    }
+                    .into();
+                    r.finished_at = Some(now());
+                    let current = r
+                        .entries
+                        .iter()
+                        .map(|e| e.account_id.clone())
+                        .collect::<HashSet<_>>();
+                    p.outcomes.retain(|id, _| current.contains(id));
+                    for e in &r.entries {
+                        if ["consistent", "mismatch"].contains(&e.status.as_str()) {
+                            p.outcomes.insert(e.account_id.clone(), e.status.clone());
+                        }
+                    }
+                    if p.notify && needs_notification(&r) {
+                        r.notification = Notification::pending(summary(&r));
+                    } else {
+                        r.notification.status = "not_needed".into();
+                    }
+                    p.active_round = None;
+                }
+                storage::json_put(h, "rounds", &id, &r, rv).await?;
+            }
+        }
+        self.prune(h, &mut c).await?;
+        self.put(h, &c, v).await?;
+        // 通知先保存sending，进程异常退出后不会重复自动发送。每次最多发送三条，避免阻塞管理接口。
+        let mut sends_left = 3;
+        for p in &c.plans {
+            for id in &p.rounds {
+                let (mut r, rv): (Round, _) = storage::json_load(h, "rounds", id).await?;
+                if r.notification.status == "sending" {
+                    r.notification
+                        .apply(crate::telegram::Delivery::Unknown, now());
+                    storage::json_put(h, "rounds", id, &r, rv).await?;
+                    continue;
+                }
+                if sends_left > 0
+                    && r.notification.status == "pending"
+                    && r.notification.next_at <= now()
+                {
+                    sends_left -= 1;
+                    r.notification.status = "sending".into();
+                    r.notification.attempts += 1;
+                    let rv = storage::json_put(h, "rounds", id, &r, rv).await?;
+                    let result = self.telegram.send(&r.notification.text).await;
+                    r.notification.apply(result, now());
+                    storage::json_put(h, "rounds", id, &r, Some(rv)).await?;
+                }
+            }
+        }
+        if !start_due {
+            return Ok(());
+        }
+        (c, v) = self.load(h).await?;
+        for index in 0..c.plans.len() {
+            let p = &mut c.plans[index];
+            if !p.enabled || p.next_at > now() {
+                continue;
+            }
+            p.next_at = advance(p.next_at, now(), p.interval_hours);
+            if p.active_round.is_some() {
+                continue;
+            }
+            let r = match self.prepare(h, jobs, p, "scheduled").await {
+                Ok(r) => r,
+                Err(_) => {
+                    p.enabled = false;
+                    p.paused_reason =
+                        Some("巡检无法启动：请检查Key启用状态、显式分组、权限及存储".into());
+                    let id = uuid::Uuid::now_v7().to_string();
+                    let mut r = Round {
+                        id: id.clone(),
+                        plan_id: p.id.clone(),
+                        plan_name: p.name.clone(),
+                        model: p.model.clone(),
+                        trigger: "scheduled".into(),
+                        started_at: now(),
+                        finished_at: Some(now()),
+                        status: "paused".into(),
+                        error: p.paused_reason.clone(),
+                        ..Round::default()
+                    };
+                    if p.notify {
+                        r.notification = Notification::pending(summary(&r));
+                    }
+                    storage::json_put(h, "rounds", &id, &r, None).await?;
+                    p.rounds.push(id);
+                    continue;
+                }
+            };
+            p.active_round = Some(r.id.clone());
+            p.rounds.push(r.id.clone());
+            self.put(h, &c, v).await?;
+            self.enqueue(h, jobs, &r, &c.plans[index]).await?;
+            (c, v) = self.load(h).await?;
+        }
+        self.put(h, &c, v).await?;
+        Ok(())
+    }
+    async fn prune(&self, h: &HostClient, c: &mut Catalog) -> Result<(), PluginFault> {
+        for p in &mut c.plans {
+            while p.rounds.len() > KEEP_ROUNDS {
+                let id = p.rounds.remove(0);
+                storage::json_delete(h, "rounds", &id).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub async fn check_scope(
+    h: &HostClient,
+    key: &str,
+    expected: Option<&[String]>,
+) -> Result<Vec<String>, PluginFault> {
+    let facts = h
+        .key_facts(ClientKeyFactsQuery {
+            client_key_id: key.into(),
+        })
+        .await?;
+    if !facts.enabled || facts.group_ids.is_empty() {
+        return Err(invalid("巡检Key必须启用并显式绑定至少一个分组"));
+    }
+    let mut ids = facts.group_ids;
+    ids.sort();
+    ids.dedup();
+    if expected.is_some_and(|e| e != ids) {
+        return Err(invalid(
+            "本轮期间Key绑定变化，剩余任务停止；下一轮读取新绑定",
+        ));
+    }
+    Ok(ids)
+}
+pub fn classify(r: &Record) -> &'static str {
+    if r.status == "queued" || r.status == "running" {
+        return "interrupted";
+    }
+    if r.status == "cancelled" {
+        return "cancelled";
+    }
+    if r.status == "failed" {
+        return "failed";
+    }
+    let Some(a) = &r.attribution else {
+        return "inconclusive";
+    };
+    if r.status != "completed"
+        || a.used_outputs != 3
+        || a.decision == "not_model"
+        || a.prediction.is_empty()
+    {
+        return "inconclusive";
+    }
+    if detector::equivalent(&r.model, &a.prediction) {
+        "consistent"
+    } else {
+        "mismatch"
+    }
+}
+pub fn advance(previous: i64, now: i64, hours: u32) -> i64 {
+    let step = i64::from(hours.max(1)) * 3600;
+    if previous <= 0 {
+        return now + step;
+    }
+    previous + ((now - previous).max(0) / step + 1) * step
+}
+pub fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+fn version(actual: Option<u64>, expected: Option<u64>) -> Result<(), PluginFault> {
+    if actual != expected {
+        Err(conflict("计划已更新，请刷新后重试"))
+    } else {
+        Ok(())
+    }
+}
+fn invalid(s: &str) -> PluginFault {
+    PluginFault::new(ErrorCode::InvalidInput, s)
+}
+fn conflict(s: &str) -> PluginFault {
+    PluginFault::new(ErrorCode::Conflict, s)
+}
+pub fn needs_notification(r: &Round) -> bool {
+    r.error.is_some()
+        || r.entries.iter().any(|e| {
+            e.recovered
+                || ["mismatch", "failed", "inconclusive", "interrupted"]
+                    .contains(&e.status.as_str())
+        })
+}
+pub fn summary(r: &Round) -> String {
+    let mut text = format!(
+        "指纹巡检 · {}\n模型：{}\n时间：{} UTC\n轮次：{}\n账号数：{}\n",
+        r.plan_name,
+        r.model,
+        chrono::DateTime::from_timestamp(r.started_at, 0)
+            .map(|d| d.format("%F %T").to_string())
+            .unwrap_or_default(),
+        r.id,
+        r.entries.len()
+    );
+    if let Some(error) = &r.error {
+        text.push_str(&format!("{error}\n"));
+    }
+    for e in &r.entries {
+        let label = if e.recovered {
+            "恢复一致"
+        } else {
+            match e.status.as_str() {
+                "mismatch" => "疑似指纹不一致",
+                "failed" => "检测失败",
+                "inconclusive" => "结果不足",
+                "interrupted" => "检测中断",
+                _ => continue,
+            }
+        };
+        let line = format!(
+            "• {}：{}{}\n",
+            e.name,
+            label,
+            e.prediction
+                .as_ref()
+                .filter(|s| !s.is_empty())
+                .map(|s| format!("（{s}）"))
+                .unwrap_or_default()
+        );
+        if text.chars().count() + line.chars().count() > 3700 {
+            text.push_str("其余结果请在插件巡检历史查看。\n");
+            break;
+        }
+        text.push_str(&line);
+    }
+    text.push_str("指纹归因仅供参考，不证明实际模型身份。");
+    text
+}

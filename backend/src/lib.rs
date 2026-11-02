@@ -3,9 +3,11 @@ pub mod api;
 pub mod context;
 pub mod detector;
 pub mod host;
+pub mod inspection;
 pub mod jobs;
 pub mod model;
 pub mod storage;
+pub mod telegram;
 
 use gateway_plugin_sdk::{
     Manifest,
@@ -17,18 +19,41 @@ pub fn manifest() -> Result<Manifest, gateway_plugin_sdk::ManifestError> {
     Manifest::from_author_slice(include_bytes!("../../plugin.json"))
 }
 pub fn plugin() -> Result<ComposedPlugin, gateway_plugin_sdk::client::AuthorError> {
+    plugin_with_configuration(serde_json::json!({}))
+}
+pub fn plugin_with_configuration(
+    configuration: serde_json::Value,
+) -> Result<ComposedPlugin, gateway_plugin_sdk::client::AuthorError> {
     let jobs = Arc::new(jobs::Jobs::default());
+    let inspector = Arc::new(inspection::Inspector::new(configuration));
+    let management_inspector = inspector.clone();
     let management = jobs.clone();
     let worker = jobs;
     PluginBuilder::from_json(include_bytes!("../../plugin.json"))?
         .management(api::registration(), move |call| {
             let jobs = management.clone();
-            async move { api::handle(jobs, call).await }
+            let inspector = management_inspector.clone();
+            async move { api::handle(jobs, inspector, call).await }
         })?
         .on(methods::RECONCILE, move |call| {
             let jobs = worker.clone();
+            let inspector = inspector.clone();
             async move {
-                jobs.run(call.host, call.cancellation).await?;
+                let before = tokio::select! {
+                    _ = call.cancellation.cancelled() => return Ok(TypedReply::new(Empty {})),
+                    result = inspector.tick(&call.host, &jobs, true) => result,
+                };
+                if let Err(e) = before {
+                    *jobs.storage_error.lock().await =
+                        Some("巡检状态读写失败，请检查宿主存储或计划配置".into());
+                    return Err(e);
+                }
+                jobs.run(call.host.clone(), call.cancellation.clone())
+                    .await?;
+                tokio::select! {
+                    _ = call.cancellation.cancelled() => {},
+                    result = inspector.tick(&call.host, &jobs, false) => { result?; },
+                }
                 Ok(TypedReply::new(Empty {}))
             }
         })?

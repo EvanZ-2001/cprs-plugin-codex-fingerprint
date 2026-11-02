@@ -3,12 +3,12 @@
   "name": "codex-fingerprint",
   "displayName": "Codex 指纹检测",
   "publisher": "evanz-2001",
-  "version": "0.1.0",
-  "description": "按账号检测 Codex 模型数字指纹，查看批量结果与历史",
+  "version": "0.2.0",
+  "description": "按账号检测Codex指纹，支持动态Key分组巡检和Telegram通知",
   "license": "MIT",
   "author": "EvanZ-2001",
   "engines": {
-    "codex-proxy-rs": ">=3.38.2, <4.0.0"
+    "codex-proxy-rs": ">=3.39.0, <4.0.0"
   },
   "main": "bin/plugin",
   "runtime": "trustedProcess",
@@ -20,7 +20,44 @@
   },
   "configurationSchema": {
     "type": "object",
-    "properties": {},
+    "properties": {
+      "telegramEnabled": {
+        "type": "boolean",
+        "title": "启用Telegram通知",
+        "default": false
+      },
+      "telegramBotToken": {
+        "type": "string",
+        "title": "Telegram Bot Token",
+        "default": ""
+      },
+      "telegramChatId": {
+        "type": "string",
+        "title": "Telegram Chat ID",
+        "default": ""
+      },
+      "telegramThreadId": {
+        "type": "string",
+        "title": "话题ID（可选）",
+        "default": ""
+      },
+      "telegramProxyMode": {
+        "type": "string",
+        "title": "Telegram连接方式",
+        "enum": [
+          "direct",
+          "proxy"
+        ],
+        "default": "direct",
+        "description": "direct为直连；proxy使用下方指定代理，失败不回退直连"
+      },
+      "telegramProxyUrl": {
+        "type": "string",
+        "title": "Telegram代理URL（指定代理时必填）",
+        "default": "",
+        "description": "普通可见配置。支持http://、https://、socks5://、socks5h://及代理认证；只用于Telegram通知"
+      }
+    },
     "additionalProperties": false
   },
   "resources": {
@@ -76,6 +113,31 @@
       "maximumBytes": 16777216,
       "maximumValueBytes": 262144,
       "migratesFrom": []
+    },
+    {
+      "namespace": "inspections",
+      "schemaVersion": 1,
+      "schema": {
+        "type": "object"
+      },
+      "maximumRecords": 1000,
+      "maximumBytes": 16777216,
+      "maximumValueBytes": 262144,
+      "migratesFrom": []
+    },
+    {
+      "namespace": "rounds",
+      "schemaVersion": 1,
+      "schema": {
+        "type": "object"
+      },
+      "maximumRecords": 1000,
+      "maximumBytes": 16777216,
+      "maximumValueBytes": 262144,
+      "migratesFrom": []
     }
+  ],
+  "secretFields": [
+    "telegramBotToken"
   ]
 }

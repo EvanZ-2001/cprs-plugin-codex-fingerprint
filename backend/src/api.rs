@@ -1,5 +1,5 @@
 //! 管理页面接口，账号范围由宿主事实与所选 Key 双重校验
-use crate::{detector, host, jobs::Jobs};
+use crate::{detector, host, inspection::Inspector, jobs::Jobs};
 use gateway_plugin_sdk::{
     ErrorCode, PluginFault,
     call::{
@@ -26,6 +26,11 @@ pub fn registration() -> ManagementRegistration {
             ("POST", "api/cancel"),
             ("POST", "api/clear"),
             ("POST", "api/record"),
+            ("GET", "api/inspection"),
+            ("POST", "api/inspection/save"),
+            ("POST", "api/inspection/action"),
+            ("POST", "api/inspection/key"),
+            ("POST", "api/telegram/test"),
         ]
         .into_iter()
         .map(|(method, path)| ManagementRoute {
@@ -59,9 +64,10 @@ pub fn registration() -> ManagementRegistration {
 
 pub async fn handle(
     jobs: Arc<Jobs>,
+    inspector: Arc<Inspector>,
     call: TypedCall<ManagementRequest>,
 ) -> Result<TypedReply<ManagementResponse>, PluginFault> {
-    let result = route(&jobs, &call).await;
+    let result = route(&jobs, &inspector, &call).await;
     let (status, body) = match result {
         Ok(value) => (200, value),
         Err(e) => {
@@ -141,8 +147,37 @@ pub fn valid_run(model: &str, concurrency: usize, ids: &[String]) -> bool {
         && ids.iter().collect::<HashSet<_>>().len() == ids.len()
 }
 
-async fn route(jobs: &Jobs, call: &TypedCall<ManagementRequest>) -> Result<Value, PluginFault> {
+async fn route(
+    jobs: &Jobs,
+    inspector: &Inspector,
+    call: &TypedCall<ManagementRequest>,
+) -> Result<Value, PluginFault> {
     match (call.request.method.as_str(), call.request.path.as_str()) {
+        ("GET", "api/inspection") => inspector.snapshot(&call.host).await,
+        ("POST", "api/inspection/save") => inspector.save(&call.host, decode(call)?).await,
+        ("POST", "api/inspection/action") => {
+            inspector.action(&call.host, jobs, decode(call)?).await
+        }
+        ("POST", "api/inspection/key") => {
+            let req: Key = decode(call)?;
+            let ids = crate::inspection::check_scope(&call.host, &req.client_key_id, None).await?;
+            Ok(json!({"groupIds":ids}))
+        }
+        ("POST", "api/telegram/test") => {
+            let result = tokio::select! {
+                _ = call.cancellation.cancelled() => return Err(PluginFault::new(ErrorCode::Cancelled, "通知已取消")),
+                result = inspector.telegram.send("Codex 指纹巡检 · Telegram 测试通知\n通知通道已连接；本操作没有调用模型。") => result,
+            };
+            match result {
+                crate::telegram::Delivery::Sent => Ok(json!({"sent":true})),
+                crate::telegram::Delivery::Failed(s) | crate::telegram::Delivery::Retry(s, _) => {
+                    Err(invalid(&s))
+                }
+                crate::telegram::Delivery::Unknown => {
+                    Err(invalid("发送结果未知，请先检查Telegram再决定是否重试"))
+                }
+            }
+        }
         ("GET", "api/snapshot") => {
             let accounts = accounts(call).await?;
             let keys = host::keys(&call.host).await?;

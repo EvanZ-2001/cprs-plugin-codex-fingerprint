@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+project_dir=$(cd -- "$(dirname -- "$0")/.." && pwd)
+target=${1:-x86_64-unknown-linux-gnu}
+plugin_cli=${PLUGIN_CLI:-cpr-plugin}
+pnpm --dir "$project_dir/frontend" install --frozen-lockfile
+pnpm --dir "$project_dir/frontend" build
+cargo build --manifest-path "$project_dir/backend/Cargo.toml" --release --locked --target "$target"
+"$plugin_cli" package --manifest "$project_dir/plugin.json" \
+  --binary "$project_dir/backend/target/$target/release/cprs-plugin-codex-fingerprint" \
+  --target "$target" --resource-map web=frontend/dist --output-dir "$project_dir/dist"

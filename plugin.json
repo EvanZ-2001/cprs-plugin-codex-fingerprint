@@ -1,0 +1,81 @@
+{
+  "manifestVersion": 2,
+  "name": "codex-fingerprint",
+  "displayName": "Codex 指纹检测",
+  "publisher": "evanz-2001",
+  "version": "0.1.0",
+  "description": "按账号检测 Codex 模型数字指纹，查看批量结果与历史",
+  "license": "MIT",
+  "author": "EvanZ-2001",
+  "engines": {
+    "codex-proxy-rs": ">=3.38.2, <4.0.0"
+  },
+  "main": "bin/plugin",
+  "runtime": "trustedProcess",
+  "contributes": {
+    "management": {
+      "version": 2
+    },
+    "maintenance": {}
+  },
+  "configurationSchema": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "resources": {
+    "web/index.html": "text/html",
+    "web/app.js": "text/javascript",
+    "web/app.css": "text/css"
+  },
+  "state": [
+    {
+      "namespace": "history",
+      "schemaVersion": 1,
+      "schema": {
+        "type": "object",
+        "required": [
+          "records"
+        ],
+        "properties": {
+          "records": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "maximumRecords": 2000,
+      "maximumBytes": 16777216,
+      "maximumValueBytes": 262144,
+      "migratesFrom": []
+    },
+    {
+      "namespace": "records",
+      "schemaVersion": 1,
+      "schema": {
+        "type": "object",
+        "required": [
+          "encoding",
+          "data"
+        ],
+        "properties": {
+          "encoding": {
+            "const": "gzip-json-v1"
+          },
+          "data": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "maximumRecords": 10000,
+      "maximumBytes": 16777216,
+      "maximumValueBytes": 262144,
+      "migratesFrom": []
+    }
+  ]
+}

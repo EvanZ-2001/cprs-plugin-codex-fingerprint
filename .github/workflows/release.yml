@@ -1,0 +1,40 @@
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '发行标签，例如 v0.1.0'
+        required: true
+        type: string
+permissions:
+  contents: write
+jobs:
+  release:
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          components: rustfmt, clippy
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.6.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: pnpm --dir frontend install --frozen-lockfile
+      - run: pnpm --dir frontend lint
+      - run: cargo fmt --manifest-path backend/Cargo.toml --check
+      - run: cargo clippy --manifest-path backend/Cargo.toml --all-targets --locked -- -D warnings
+      - run: cargo test --manifest-path backend/Cargo.toml --locked
+      - name: Check version
+        run: test "${RELEASE_TAG}" = "v$(node -p "require('./plugin.json').version")"
+      - run: cargo install --locked --git https://github.com/zyycn/codex-proxy-rs.git --rev 7a32c6cec206939d6ecf97ea5d29fc1fdbeec3cf codex-proxy-plugin-cli --root .tools
+      - run: PLUGIN_CLI="$PWD/.tools/bin/cpr-plugin" bash scripts/package
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$RELEASE_TAG" dist/*.tar.gz dist/*.sha256 --title "$RELEASE_TAG" --notes-file release/notes.md

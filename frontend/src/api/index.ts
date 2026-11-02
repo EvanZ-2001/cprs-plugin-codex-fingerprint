@@ -1,0 +1,21 @@
+import type { Record, Snapshot } from './types'
+
+async function request<T>(path: string, body?: unknown): Promise<T> {
+  const host = window.codexProxyPlugin
+  if (!host)
+    throw new Error('请从 codex-proxy-rs 插件页面打开')
+  const response = await host.request({ method: body === undefined ? 'GET' : 'POST', path, ...(body === undefined ? {} : { contentType: 'application/json', body: JSON.stringify(body) }) })
+  const value = JSON.parse(new TextDecoder().decode(response.body))
+  if (response.status < 200 || response.status >= 300)
+    throw new Error(value.error?.message || `请求失败（HTTP ${response.status}）`)
+  return value as T
+}
+
+export const api = {
+  snapshot: () => request<Snapshot>('api/snapshot'),
+  models: (clientKeyId: string) => request<{ models: string[] }>('api/models', { clientKeyId }),
+  run: (body: { accountIds: string[], groupId: string | null, clientKeyId: string, model: string, concurrency: number }) => request<{ started: number, busy: number }>('api/run', body),
+  cancel: (accountIds: string[]) => request<{ cancelled: number }>('api/cancel', { accountIds }),
+  clear: (accountIds: string[]) => request<{ cleared: number }>('api/clear', { accountIds }),
+  record: (accountId: string, id: string) => request<Record>('api/record', { accountId, id }),
+}

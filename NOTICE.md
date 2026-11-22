@@ -4,8 +4,8 @@
 
 | 来源 | 固定提交 / 版本 | 使用范围 | 许可证 |
 | --- | --- | --- | --- |
-| haowang02/cpa-plugin-codex-candy-eval | `179d6dae48a0f0a735637ea2f373345b91caaca8` | 指纹流程与等价规则、完整上下文、模型/挑战/检测数据、金样 | [MIT](LICENSES/cpa-plugin-MIT.txt) |
-| Ikaleio/lm-detector | `a4ef212df06817e8071acd05f00219f4c9eb2f9a` | Rust 数学核心 codec/features/ranker，经模块路径调整、删除未使用统计函数；内置模型数据 | [MIT](LICENSES/lm-detector-MIT.txt) |
+| haowang02/cpa-plugin-codex-candy-eval | `179d6dae48a0f0a735637ea2f373345b91caaca8` | 指纹流程与等价规则、完整上下文、早期金样的输入及旧版 64 模型标识 | [MIT](LICENSES/cpa-plugin-MIT.txt) |
+| Ikaleio/lm-detector | `70159b7536a2ceb55c478c8c9472da81d3627e59` | Rust 数学核心、挑战、75 模型参考与校准数据、弱相邻信号判定、公开测试输入与 TypeScript 对照结果 | [MIT](LICENSES/lm-detector-MIT.txt) |
 | zyycn/codex-proxy-rs | `7a32c6cec206939d6ecf97ea5d29fc1fdbeec3cf` | 公开 Rust SDK 与官方打包器依赖 | Apache-2.0 |
 | zyycn/codex-proxy-plugins | `f8c34b0912229e0b692cd042e9c053b3cb26c8d4` | 构建配置、SDK 测试会话辅助、管理页接入参考 | [Apache-2.0](LICENSES/codex-proxy-plugins-Apache-2.0.txt) |
 | zyycn/codex-proxy-ui | v0.8.0，锁文件固定提交 | 前端组件与主题 | Apache-2.0 |
@@ -13,4 +13,4 @@
 
 数据哈希见 [provenance.json](backend/data/provenance.json)。本插件完全离线评分，不把样本上传到检测器网站。
 
-CPA 参考库将 gpt-6-astra 与 gpt-6.1-sol 合为一个候选。该库的合并不代表本项目对两种服务身份作出独立确认。
+当前参考库将 gpt-6-astra 与 gpt-6.1-sol 合为一个候选。该库的合并不代表本项目对两种服务身份作出独立确认。

@@ -9,7 +9,7 @@ import { useFingerprint } from './composables/useFingerprint'
 import { outcome, percent, timestamp } from './presenter'
 
 defineProps<{ preview: boolean }>()
-const { snapshot, loading, error, notice, busy, group, key, model, concurrency, models, modelsLoading, selected, expanded, detail, detailOpen, confirmClear, clearIds, visible, available, targets, running, refresh, run, cancel, askClear, clear, showDetail, select, expand, selectAll } = useFingerprint()
+const { snapshot, loading, error, notice, busy, group, key, model, concurrency, models, modelsLoading, groupMissing, keyMissing, modelMissing, modelError, saveError, saving, ready, persist, loadModels, selected, expanded, detail, detailOpen, confirmClear, clearIds, visible, available, targets, running, refresh, run, cancel, askClear, clear, showDetail, select, expand, selectAll } = useFingerprint()
 const tab = ref('manual')
 const tones: { [key: string]: string } = { neutral: 'text-z-text-secondary', warning: 'text-z-warning', success: 'text-z-success', error: 'text-z-error' }
 </script>
@@ -35,24 +35,39 @@ const tones: { [key: string]: string } = { neutral: 'text-z-text-secondary', war
             <div>
               <p class="mb-2 text-z-sm text-z-text-secondary">
                 账号分组
-              </p><ZSelect v-model="group" :options="[{ value: '', label: '全部分组' }, ...snapshot.groups.map(g => ({ value: g.id, label: g.name }))]" aria-label="账号分组" />
+              </p><ZSelect v-model="group" :disabled="!ready" :placeholder="groupMissing ? '原分组已不可用，请重新选择' : '选择分组'" :options="[{ value: '', label: '全部分组' }, ...snapshot.groups.map(g => ({ value: g.id, label: g.name }))]" aria-label="账号分组" />
             </div>
             <div>
               <p class="mb-2 text-z-sm text-z-text-secondary">
                 执行 Key
-              </p><ZSelect v-model="key" :options="snapshot.keys.filter(k => k.enabled).map(k => ({ value: k.id, label: k.name }))" placeholder="选择可访问目标账号的 Key" aria-label="执行 Key" />
+              </p><ZSelect v-model="key" :disabled="!ready" :options="snapshot.keys.filter(k => k.enabled).map(k => ({ value: k.id, label: k.name }))" :placeholder="keyMissing ? '原 Key 已不可用，请重新选择' : '选择可访问目标账号的 Key'" aria-label="执行 Key" />
             </div>
             <div>
               <p class="mb-2 text-z-sm text-z-text-secondary">
                 请求模型
-              </p><ZSelect v-model="model" :options="models.map(m => ({ value: m, label: m }))" :disabled="modelsLoading || !key" :placeholder="modelsLoading ? '读取模型中' : '请先选择 Key'" aria-label="请求模型" />
+              </p><ZSelect v-model="model" :options="models.map(m => ({ value: m, label: m }))" :disabled="!ready || modelsLoading || !key" :placeholder="modelsLoading ? '读取模型中' : modelMissing ? '原模型已不可用，请重新选择' : key ? '选择模型' : '请先选择 Key'" aria-label="请求模型" />
             </div>
             <div>
               <p class="mb-2 text-z-sm text-z-text-secondary">
                 每账号并发
-              </p><ZSelect v-model="concurrency" :options="[1, 2, 3].map(n => ({ value: n, label: `${n}` }))" aria-label="每账号并发" />
+              </p><ZSelect v-model="concurrency" :disabled="!ready" :options="[1, 2, 3].map(n => ({ value: n, label: `${n}` }))" aria-label="每账号并发" />
             </div>
           </div>
+          <div v-if="saveError || modelError" class="mt-3 text-z-sm text-z-warning" role="alert">
+            <p v-if="saveError">
+              {{ saveError }} <ZButton size="small" @click="ready ? persist() : refresh()">
+                重试保存或读取
+              </ZButton>
+            </p>
+            <p v-if="modelError">
+              {{ modelError }} <ZButton size="small" @click="loadModels()">
+                重试模型目录
+              </ZButton>
+            </p>
+          </div>
+          <p v-if="saving" class="mt-2 text-z-xs text-z-text-secondary" role="status">
+            正在保存手动选择…
+          </p>
           <div class="mt-5 flex flex-wrap items-center justify-between gap-3">
             <p class="text-z-sm text-z-text-secondary">
               每账号 3 道挑战 · 本次 {{ targets.length }} 个账号 / {{ targets.length * 3 }} 次请求，失败重试另计
@@ -61,7 +76,7 @@ const tones: { [key: string]: string } = { neutral: 'text-z-text-secondary', war
               <ZButton v-if="running.length" :disabled="busy" @click="cancel()">
                 <Square class="size-4" />停止当前范围
               </ZButton>
-              <ZButton type="primary" :disabled="busy || !key || !model || !targets.length" @click="run()">
+              <ZButton type="primary" :disabled="busy || !ready || groupMissing || !key || !model || !targets.length" @click="run()">
                 <Fingerprint class="size-4" />{{ selected.length ? '检测所选账号' : '检测当前范围' }}
               </ZButton>
             </div>
@@ -117,7 +132,7 @@ const tones: { [key: string]: string } = { neutral: 'text-z-text-secondary', war
                 </div>
                 <div v-else>
                   <p class="break-all font-semibold" :class="tones[outcome(account.records.at(-1), snapshot.aliases).tone]">
-                    {{ outcome(account.records.at(-1), snapshot.aliases).label }} <span v-if="account.records.at(-1)?.attribution?.probability != null" class="ml-2 font-mono">{{ percent(account.records.at(-1)?.attribution?.probability) }}</span>
+                    {{ outcome(account.records.at(-1), snapshot.aliases).label }} <span v-if="account.records.at(-1)?.reference_covered !== false && account.records.at(-1)?.attribution?.probability != null" class="ml-2 font-mono">{{ percent(account.records.at(-1)?.attribution?.probability) }}</span>
                   </p><p class="mt-1 text-z-xs text-z-text-secondary">
                     {{ outcome(account.records.at(-1), snapshot.aliases).detail }}
                   </p><p v-if="account.records.length" class="mt-1 font-mono text-z-xs text-z-text-tertiary">
@@ -127,7 +142,7 @@ const tones: { [key: string]: string } = { neutral: 'text-z-text-secondary', war
                 <div class="flex flex-wrap gap-2">
                   <ZButton v-if="account.running" size="small" :disabled="busy || account.running.cancelling" @click="cancel([account.id])">
                     停止
-                  </ZButton><ZButton v-else size="small" :disabled="busy || !account.enabled || !key || !model" @click="run([account.id])">
+                  </ZButton><ZButton v-else size="small" :disabled="busy || !ready || groupMissing || !account.enabled || !key || !model" @click="run([account.id])">
                     检测
                   </ZButton><ZButton size="small" :disabled="!account.records.length" :aria-expanded="expanded.includes(account.id)" @click="expand(account.id)">
                     历史<ChevronDown class="size-4" :class="{ 'rotate-180': expanded.includes(account.id) }" />
@@ -138,7 +153,7 @@ const tones: { [key: string]: string } = { neutral: 'text-z-text-secondary', war
                 <div v-for="record in [...account.records].reverse()" :key="record.id" class="flex flex-wrap items-center justify-between gap-3 rounded-z bg-z-bg-container p-3 text-z-sm">
                   <div>
                     <p class="break-all font-mono">
-                      {{ record.model }} → {{ outcome(record, snapshot.aliases).label }} {{ record.attribution?.probability == null ? '' : percent(record.attribution.probability) }}
+                      {{ record.model }} → {{ outcome(record, snapshot.aliases).label }} {{ record.reference_covered === false || record.attribution?.probability == null ? '' : percent(record.attribution.probability) }}
                     </p><p class="mt-1 text-z-xs text-z-text-tertiary">
                       {{ record.inspection ? '巡检' : '手动' }} · {{ timestamp(record.time) }} · {{ (record.duration_ms / 1000).toFixed(1) }} 秒 · {{ outcome(record, snapshot.aliases).detail }}
                     </p>

@@ -15,7 +15,7 @@ const open = defineModel<boolean>({ default: false })
       </p>
       <div class="rounded-z bg-z-fill-quaternary p-4">
         <p class="text-z-xl font-semibold">
-          {{ outcome(record, aliases).label }} <span class="ml-2 font-mono">{{ percent(record.attribution?.probability) }}</span>
+          {{ outcome(record, aliases).label }} <span v-if="record.reference_covered !== false" class="ml-2 font-mono">{{ percent(record.attribution?.probability) }}</span>
         </p>
         <p class="mt-1 text-z-sm text-z-text-secondary">
           {{ outcome(record, aliases).detail }}

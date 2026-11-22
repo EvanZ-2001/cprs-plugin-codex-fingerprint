@@ -1,5 +1,5 @@
 //! 管理页面接口，账号范围由宿主事实与所选 Key 双重校验
-use crate::{detector, host, inspection::Inspector, jobs::Jobs};
+use crate::{detector, host, inspection::Inspector, jobs::Jobs, storage};
 use gateway_plugin_sdk::{
     ErrorCode, PluginFault,
     call::{
@@ -13,7 +13,7 @@ use gateway_plugin_sdk::{
     },
     client::{HttpBody, HttpFrame, HttpRequest, TypedCall, TypedReply},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::Arc};
 
@@ -21,6 +21,7 @@ pub fn registration() -> ManagementRegistration {
     ManagementRegistration {
         routes: [
             ("GET", "api/snapshot"),
+            ("POST", "api/manual-preferences"),
             ("POST", "api/models"),
             ("POST", "api/run"),
             ("POST", "api/cancel"),
@@ -120,6 +121,89 @@ struct Detail {
     id: String,
 }
 
+// 手动选择单独占用一个已声明的对象记录，旧版本只读取同命名空间的 catalog。
+const MANUAL_PREFERENCES: &str = "manual-preferences";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ManualPreferences {
+    group_id: String,
+    client_key_id: String,
+    model: String,
+    concurrency: u8,
+}
+
+impl Default for ManualPreferences {
+    fn default() -> Self {
+        Self {
+            group_id: String::new(),
+            client_key_id: String::new(),
+            model: String::new(),
+            concurrency: 1,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SavePreferences {
+    expected_version: Option<u64>,
+    choices: ManualPreferences,
+}
+
+async fn save_preferences(call: &TypedCall<ManagementRequest>) -> Result<Value, PluginFault> {
+    let SavePreferences {
+        expected_version,
+        choices,
+    } = decode(call)?;
+    let (current, version): (ManualPreferences, _) =
+        storage::json_load(&call.host, "inspections", MANUAL_PREFERENCES).await?;
+    if current == choices {
+        return Ok(json!({ "version": version }));
+    }
+    if version != expected_version {
+        return Err(PluginFault::new(
+            ErrorCode::Conflict,
+            "其他页面已更新手动选择，请刷新后重选",
+        ));
+    }
+    if !(1..=3).contains(&choices.concurrency)
+        || [&choices.group_id, &choices.client_key_id, &choices.model]
+            .iter()
+            .any(|v| v.len() > 200 || v.trim() != v.as_str() || v.chars().any(char::is_control))
+        || (!choices.model.is_empty() && choices.client_key_id.is_empty())
+    {
+        return Err(invalid("手动选择格式无效"));
+    }
+    if choices.group_id != current.group_id
+        && !choices.group_id.is_empty()
+        && !groups(call).await?.iter().any(|g| {
+            g["id"].as_str() == Some(choices.group_id.as_str())
+                && g["enabled"].as_bool() != Some(false)
+        })
+    {
+        return Err(invalid("分组已不可用，请重新选择"));
+    }
+    if choices.client_key_id != current.client_key_id
+        && !choices.client_key_id.is_empty()
+        && !host::keys(&call.host)
+            .await?
+            .iter()
+            .any(|k| k.enabled && k.id == choices.client_key_id)
+    {
+        return Err(invalid("执行 Key 已不可用，请重新选择"));
+    }
+    let next = storage::json_put(
+        &call.host,
+        "inspections",
+        MANUAL_PREFERENCES,
+        &choices,
+        version,
+    )
+    .await?;
+    Ok(json!({ "version": next }))
+}
+
 fn default_concurrency() -> usize {
     1
 }
@@ -153,6 +237,7 @@ async fn route(
     call: &TypedCall<ManagementRequest>,
 ) -> Result<Value, PluginFault> {
     match (call.request.method.as_str(), call.request.path.as_str()) {
+        ("POST", "api/manual-preferences") => save_preferences(call).await,
         ("GET", "api/inspection") => inspector.snapshot(&call.host).await,
         ("POST", "api/inspection/save") => inspector.save(&call.host, decode(call)?).await,
         ("POST", "api/inspection/action") => {
@@ -182,6 +267,8 @@ async fn route(
             let accounts = accounts(call).await?;
             let keys = host::keys(&call.host).await?;
             let groups = groups(call).await?;
+            let (choices, version): (ManualPreferences, _) =
+                storage::json_load(&call.host, "inspections", MANUAL_PREFERENCES).await?;
             let mut rows = Vec::new();
             for account in accounts {
                 let history = jobs.history(&call.host, &account.account_id).await?;
@@ -191,10 +278,10 @@ async fn route(
                     .await
                     .get(&account.account_id)
                     .map(|a| a.progress.clone());
-                rows.push(json!({"id":account.account_id,"name":account.name,"email":account.email,"groupIds":account.group_ids,"enabled":account.enabled,"running":running,"records":history.records.iter().map(|r|r.summary()).collect::<Vec<_>>() }));
+                rows.push(json!({"id":account.account_id,"name":account.name,"email":account.email,"groupIds":account.group_ids,"enabled":account.enabled,"running":running,"records":history.records.iter().map(|r|r.summary().with_reference_coverage()).collect::<Vec<_>>() }));
             }
             Ok(
-                json!({"accounts":rows,"keys":keys,"groups":groups,"storageError":*jobs.storage_error.lock().await,"detectorRevision":detector::revision(),"aliases":{"gpt-6.1-sol":"gpt-6-astra","deepseek-flash":"deepseek-v4.1-flash-1017"}}),
+                json!({"manualPreferences":{"choices":choices,"version":version},"accounts":rows,"keys":keys,"groups":groups,"storageError":*jobs.storage_error.lock().await,"detectorRevision":detector::revision(),"aliases":{"gpt-6.1-sol":"gpt-6-astra","deepseek-flash":"deepseek-v4.1-flash-1017"}}),
             )
         }
         ("POST", "api/models") => {
@@ -299,7 +386,7 @@ async fn route(
             let mut record = crate::storage::detail(&call.host, &req.account_id, &req.id).await?;
             record.status = summary.status;
             record.error = summary.error;
-            Ok(json!(record))
+            Ok(json!(record.with_reference_coverage()))
         }
         _ => Err(invalid("管理接口不存在")),
     }

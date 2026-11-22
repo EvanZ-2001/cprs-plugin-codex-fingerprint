@@ -29,7 +29,7 @@ let epoch = 0
 const format = (s: number | null) => s ? new Date(s * 1000).toLocaleString('zh-CN', { hour12: false }) : '—'
 const groupNames = (ids: string[]) => ids.map(id => props.snapshot.groups.find(g => g.id === id)?.name || id).join('、') || '没有显式分组'
 const targetCount = computed(() => props.snapshot.accounts.filter(a => a.enabled && a.groupIds.some(id => groups.value.includes(id))).length)
-const labels: { [key: string]: string } = { running: '执行中', stopping: '正在停止', completed: '已完成', paused: '已暂停', interrupted: '已中断', cancelled: '已停止', queued: '等待结果', consistent: '指纹一致', mismatch: '疑似不一致', inconclusive: '结果不足', failed: '失败', disabled: '账号停用', busy: '账号正在检测', sent: '已发送', pending: '等待发送', sending: '发送中', unknown: '发送结果未知', not_needed: '无需通知' }
+const labels: { [key: string]: string } = { running: '执行中', stopping: '正在停止', completed: '已完成', paused: '已暂停', interrupted: '已中断', cancelled: '已停止', queued: '等待结果', consistent: '指纹一致', mismatch: '疑似指纹不一致', inconclusive: '结果不足', failed: '失败', disabled: '账号停用', busy: '账号正在检测', sent: '已发送', pending: '等待发送', sending: '发送中', unknown: '发送结果未知', not_needed: '无需通知' }
 async function refresh() {
   state.value = await api.inspection()
 }
@@ -246,7 +246,7 @@ onBeforeUnmount(() => {
         <div class="flex flex-wrap justify-between gap-3">
           <div>
             <p class="font-semibold">
-              {{ r.planName }} · {{ labels[r.status] || r.status }}
+              {{ r.planName }} · {{ labels[r.status] || r.status }}<span v-if="r.referenceCovered === false"> · 参考库未覆盖</span>
             </p><p class="mt-1 text-z-xs text-z-text-secondary">
               {{ format(r.startedAt) }} · {{ r.trigger === 'scheduled' ? '定时' : '立即巡检' }} · {{ r.entries.length }} 个账号 · 通知{{ labels[r.notification.status] || '未发送' }}
             </p>
@@ -272,7 +272,7 @@ onBeforeUnmount(() => {
               <p class="text-z-sm">
                 {{ e.name }} · {{ e.recovered ? '恢复一致' : labels[e.status] || e.status }}
               </p><p class="text-z-xs text-z-text-secondary">
-                {{ e.prediction || '' }} {{ e.probability == null ? '' : percent(e.probability) }} {{ e.error || '' }}
+                <span v-if="e.prediction">最接近候选 {{ e.prediction }}</span> {{ e.probability == null ? '' : percent(e.probability) }} {{ e.error || '' }}
               </p>
             </div><ZButton v-if="!['queued', 'busy', 'disabled'].includes(e.status) && snapshot.accounts.some(a => a.id === e.accountId && a.records.some(r => r.id === e.recordId))" size="small" @click="emit('detail', e.accountId, e.recordId)">
               检测详情

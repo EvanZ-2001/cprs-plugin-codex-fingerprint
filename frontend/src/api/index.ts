@@ -1,4 +1,8 @@
-import type { InspectionSnapshot, PlanForm, Record, Snapshot } from './types'
+import type { InspectionSnapshot, ManualChoices, PlanForm, Record, Snapshot } from './types'
+
+export class RequestError extends Error {
+  constructor(message: string, readonly status: number) { super(message) }
+}
 
 async function request<T>(path: string, body?: unknown): Promise<T> {
   const host = window.codexProxyPlugin
@@ -7,7 +11,7 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
   const response = await host.request({ method: body === undefined ? 'GET' : 'POST', path, ...(body === undefined ? {} : { contentType: 'application/json', body: JSON.stringify(body) }) })
   const value = JSON.parse(new TextDecoder().decode(response.body))
   if (response.status < 200 || response.status >= 300)
-    throw new Error(value.error?.message || `请求失败（HTTP ${response.status}）`)
+    throw new RequestError(value.error?.message || `请求失败（HTTP ${response.status}）`, response.status)
   return value as T
 }
 
@@ -17,6 +21,7 @@ export const api = {
   planAction: (id: string, action: string, expectedVersion: number | null, roundId?: string) => request('api/inspection/action', { id, action, expectedVersion, roundId }),
   keyScope: (clientKeyId: string) => request<{ groupIds: string[] }>('api/inspection/key', { clientKeyId }),
   testTelegram: () => request<{ sent: boolean }>('api/telegram/test', {}),
+  savePreferences: (choices: ManualChoices, expectedVersion: number | null) => request<{ version: number | null }>('api/manual-preferences', { choices, expectedVersion }),
   snapshot: () => request<Snapshot>('api/snapshot'),
   models: (clientKeyId: string) => request<{ models: string[] }>('api/models', { clientKeyId }),
   run: (body: { accountIds: string[], groupId: string | null, clientKeyId: string, model: string, concurrency: number }) => request<{ started: number, busy: number }>('api/run', body),

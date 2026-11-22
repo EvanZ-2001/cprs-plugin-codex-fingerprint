@@ -18,6 +18,7 @@ struct FakeHost {
     executions: usize,
     closes: usize,
     fail: bool,
+    expected_model: Option<String>,
     body_reads: usize,
     body: Vec<u8>,
     account_count: usize,
@@ -108,7 +109,7 @@ impl FakeHost {
                 assert_eq!(params["client_key_id"], "test-key");
                 assert_eq!(params["provider"], "openai");
                 let body: Value = serde_json::from_slice(payload).unwrap();
-                assert_eq!(body["model"], "gpt-6.1-sol");
+                assert_eq!(body["model"], self.expected_model.as_deref().unwrap_or("gpt-6.1-sol"));
                 assert!(!body["store"].as_bool().unwrap());
                 assert!(payload.len() > 30000);
                 self.executions += 1;
@@ -578,4 +579,127 @@ async fn overlapping_plans_share_account_mutex_and_stale_edits_are_rejected() {
         fake.state[&format!("rounds:{rid}")].1["entries"][0]["status"],
         "busy"
     );
+}
+
+#[tokio::test]
+async fn uncovered_model_runs_and_warns_on_every_mismatch() {
+    let mut peer = Peer::start().await;
+    let mut fake = FakeHost {
+        allowed: true,
+        expected_model: Some("future-model".into()),
+        ..Default::default()
+    };
+    let (status, plan) = peer.api("POST", "api/inspection/save", Some(json!({
+        "name":"库外巡检","clientKeyId":"test-key","model":"future-model","intervalHours":48,
+        "concurrency":1,"notify":true
+    })), |m,p,b| fake.callback(m,p,b)).await;
+    assert_eq!(status, 200);
+    let id = plan["id"].as_str().unwrap();
+    for n in 1..=2 {
+        assert_eq!(plan_action(&mut peer, &mut fake, id, "run").await.0, 200);
+        maintain(&mut peer, &mut fake).await;
+        let plan = &fake.state["inspections:catalog"].1["plans"][0];
+        let rid = plan["rounds"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .as_str()
+            .unwrap();
+        let round = &fake.state[&format!("rounds:{rid}")].1;
+        assert_eq!(round["referenceCovered"], false);
+        assert_eq!(round["entries"][0]["status"], "mismatch");
+        assert_eq!(plan["outcomes"]["test-account"], "mismatch");
+        let msg = round["notification"]["text"].as_str().unwrap();
+        for label in ["参考库未覆盖", "疑似指纹不一致", "最接近候选"] {
+            assert!(msg.contains(label));
+        }
+        assert_eq!(fake.executions, n * 3);
+        let record = fake.state["history:test-account"].1["records"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap();
+        assert_eq!(record["reference_covered"], false);
+        assert_eq!(record["status"], "completed");
+    }
+}
+
+#[tokio::test]
+async fn manual_preferences_persist_without_running_and_reject_stale_or_invalid_writes() {
+    let mut host = FakeHost::default();
+    let mut peer = Peer::start().await;
+    let (_, snapshot) = peer
+        .api("GET", "api/snapshot", None, |m, p, b| {
+            host.callback(m, p, b)
+        })
+        .await;
+    let initial = &snapshot["manualPreferences"];
+    assert_eq!(
+        initial["choices"],
+        json!({"groupId":"","clientKeyId":"","model":"","concurrency":1})
+    );
+    assert!(initial["version"].is_null() && host.state.is_empty());
+
+    let choices = json!({"groupId":"test-group","clientKeyId":"test-key","model":"gpt-6.2-sol","concurrency":2});
+    let save = json!({"expectedVersion":null,"choices":choices});
+    let (status, response) = peer
+        .api(
+            "POST",
+            "api/manual-preferences",
+            Some(save.clone()),
+            |m, p, b| host.callback(m, p, b),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let version = response["version"].as_u64().unwrap();
+    drop(peer);
+    let mut peer = Peer::start().await;
+    let (_, snapshot) = peer
+        .api("GET", "api/snapshot", None, |m, p, b| {
+            host.callback(m, p, b)
+        })
+        .await;
+    assert_eq!(
+        snapshot["manualPreferences"],
+        json!({"choices":choices,"version":version})
+    );
+    // 回复丢失后的同值重试保持原版本；旧页面不同值写入返回冲突。
+    let (status, retry) = peer
+        .api(
+            "POST",
+            "api/manual-preferences",
+            Some(save.clone()),
+            |m, p, b| host.callback(m, p, b),
+        )
+        .await;
+    assert_eq!((status, retry), (200, response));
+    let mut stale = save;
+    stale["choices"]["model"] = json!("gpt-6.1-sol");
+    let (status, _) = peer
+        .api("POST", "api/manual-preferences", Some(stale), |m, p, b| {
+            host.callback(m, p, b)
+        })
+        .await;
+    assert_eq!(status, 409);
+    for (field, value) in [
+        ("groupId", json!("gone")),
+        ("clientKeyId", json!("unknown")),
+        ("concurrency", json!(4)),
+    ] {
+        let mut invalid = json!({"expectedVersion":version,"choices":choices});
+        invalid["choices"][field] = value;
+        let (status, _) = peer
+            .api(
+                "POST",
+                "api/manual-preferences",
+                Some(invalid),
+                |m, p, b| host.callback(m, p, b),
+            )
+            .await;
+        assert_eq!(status, 400);
+    }
+    assert_eq!(host.state.len(), 1);
+    assert_eq!(host.state["inspections:manual-preferences"].1, choices);
+    assert_eq!(host.executions, 0);
 }

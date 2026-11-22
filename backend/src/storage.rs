@@ -53,6 +53,8 @@ pub struct Record {
     pub duration_ms: u64,
     pub concurrency: usize,
     pub detector_revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_covered: Option<bool>,
     pub samples: Vec<Sample>,
     pub attribution: Option<Attribution>,
     pub usage: Usage,
@@ -143,6 +145,14 @@ pub async fn json_delete(host: &HostClient, namespace: &str, key: &str) -> Resul
 }
 
 impl Record {
+    pub fn with_reference_coverage(mut self) -> Self {
+        if self.reference_covered.is_none() {
+            self.reference_covered =
+                crate::detector::coverage_at(&self.detector_revision, &self.model);
+        }
+        self
+    }
+
     pub fn summary(&self) -> Self {
         let mut r = self.clone();
         r.samples.clear();

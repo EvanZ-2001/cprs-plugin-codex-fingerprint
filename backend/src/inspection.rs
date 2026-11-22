@@ -48,6 +48,8 @@ pub struct Catalog {
 #[serde(rename_all = "camelCase")]
 pub struct Round {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_covered: Option<bool>,
     pub plan_id: String,
     pub plan_name: String,
     pub model: String,
@@ -430,6 +432,7 @@ impl Inspector {
             plan_id: p.id.clone(),
             plan_name: p.name.clone(),
             model: p.model.clone(),
+            reference_covered: Some(detector::covers(&p.model)),
             trigger: trigger.into(),
             started_at: now(),
             status: "running".into(),
@@ -608,6 +611,7 @@ impl Inspector {
                         plan_id: p.id.clone(),
                         plan_name: p.name.clone(),
                         model: p.model.clone(),
+                        reference_covered: Some(detector::covers(&p.model)),
                         trigger: "scheduled".into(),
                         started_at: now(),
                         finished_at: Some(now()),
@@ -734,6 +738,9 @@ pub fn summary(r: &Round) -> String {
         r.id,
         r.entries.len()
     );
+    if r.reference_covered == Some(false) {
+        text.push_str("参考库未覆盖请求模型\n");
+    }
     if let Some(error) = &r.error {
         text.push_str(&format!("{error}\n"));
     }
@@ -756,7 +763,7 @@ pub fn summary(r: &Round) -> String {
             e.prediction
                 .as_ref()
                 .filter(|s| !s.is_empty())
-                .map(|s| format!("（{s}）"))
+                .map(|s| format!("（最接近候选：{s}）"))
                 .unwrap_or_default()
         );
         if text.chars().count() + line.chars().count() > 3700 {

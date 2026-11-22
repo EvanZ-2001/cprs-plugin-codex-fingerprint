@@ -1,12 +1,13 @@
 {
   "cpa_commit": "179d6dae48a0f0a735637ea2f373345b91caaca8",
-  "detector_commit": "a4ef212df06817e8071acd05f00219f4c9eb2f9a",
+  "detector_commit": "70159b7536a2ceb55c478c8c9472da81d3627e59",
   "modeltrace_reference": "https://github.com/xqy2006/ModelTrace",
   "sha256": {
     "enrollment-suite.json": "18ccae737392254cbe3bc274a01d5adc8f896a64e79d2bacac0d3ac1444f40c9",
-    "shared_detector.bin": "9ac93e5e580f5bac887f97a20bfae15d0a3ad08c6372e4b3552fce6708078a80",
+    "shared_detector.bin": "a55d4bb275b09b630d9deeeac5a119077869a40dc65132ffff0ab87e58b7c9e9",
     "codex_context.json": "65f976b3a7cb410e50312e5b4096686e5b1fda3e4fa1942ee3974d7cb1e7cd42",
-    "models.json": "7ed636d426ce9fe3a8f0630eb90f6afa0a60033e9c6041c586471c7fc49a9d0c",
-    "codex_environment.txt": "2777fba06d95b6d3a1e55760b3eb3f2928fa9fdb4f48b56be6131368cd531e15"
+    "models.json": "ad7dce490105c044fa802628d1f526c0065050b0d7d6b95e2d32d03ba204db21",
+    "codex_environment.txt": "2777fba06d95b6d3a1e55760b3eb3f2928fa9fdb4f48b56be6131368cd531e15",
+    "model-ids-64.json": "7688dbf324ba571e7c9bfafda19742bb35c1499c8e86b4853be7e10cb2e58d68"
   }
 }

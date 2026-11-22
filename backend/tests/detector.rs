@@ -1,4 +1,4 @@
-//! 与 CPA 固定金样比较归因、排名、概率及别名规则
+//! 与 上游固定金样比较归因、排名、概率及别名规则
 use cprs_plugin_codex_fingerprint::detector::{self, Output};
 use serde_json::Value;
 
@@ -30,7 +30,7 @@ fn compare(actual: &Value, expected: &Value, path: &str) {
 }
 
 #[test]
-fn matches_every_pinned_cpa_golden_case() {
+fn matches_all_reference_scores_and_probabilities() {
     let cases: Vec<Value> = serde_json::from_slice(include_bytes!("detector/golden.json")).unwrap();
     for (index, case) in cases.iter().enumerate() {
         let inputs: Vec<Output> = serde_json::from_value(case["outputs"].clone()).unwrap();
@@ -67,4 +67,20 @@ fn numeric_validation_keeps_longest_run_and_rejects_short_outputs() {
     assert_eq!(result.decision, "not_model");
     assert!(result.probability.is_none());
     assert!(result.results.is_empty());
+}
+
+#[test]
+fn coverage_uses_the_bank_that_created_the_record() {
+    let old = "sha256:9ac93e5e580f5bac887f97a20bfae15d0a3ad08c6372e4b3552fce6708078a80";
+    for name in ["gpt-6.2-sol", "gpt-6.2-astra", "hy4", "gemini-4-neon"] {
+        assert_eq!(detector::coverage_at(old, name), Some(false));
+        assert!(detector::covers(name));
+    }
+    for name in ["openai/GPT-6.1-SOL", "gpt-6-astra", "deepseek-flash"] {
+        assert!(detector::covers(name));
+        assert_eq!(detector::coverage_at(old, name), Some(true));
+    }
+    assert!(!detector::equivalent("gpt-6.2-sol", "gpt-6.2-astra"));
+    assert!(!detector::covers("unlisted-test-model"));
+    assert_eq!(detector::coverage_at("other", "gpt-6.2-sol"), None);
 }

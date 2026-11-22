@@ -55,6 +55,14 @@ PLUGIN_CLI="$PWD/.tools/bin/cpr-plugin" bash scripts/package
 
 升级检测库时同时更新算法、模型列表、挑战、校准与固定金样，并在历史中记录新检测器哈希。不能只添加模型名称或把另一项目的模型库套进现有算法。
 
+## v0.3.1 参考库与历史兼容
+
+参考库固定于 `70159b7536a2ceb55c478c8c9472da81d3627e59`。从同一提交的 unified_bank.json 提取 built_at 及按顺序排列的 id、display_name、family、family_name、response_count；一并使用其 shared_detector.bin 与匹配的校准。历史 64 模型标识与旧二进制摘要绑定。
+
+使用 Node 24 运行 `node scripts/refresh-golden.mjs /path/to/lm-detector`，上游检出必须位于 provenance.json 记录的提交。九组公开输入包括沿用的六组 CPA 样例、partial-issue-40 及上游 GPT-6.2 Sol/Astra 各自 query-01 至 query-03 的首份已接受回答。预期值由独立 TypeScript 算法计算；比较完整候选顺序、分数、概率、序列判断和诊断字段，误差上限 1e-9。
+
+新检测记录中 reference_covered 和新轮次摘要中 referenceCovered 都表示当时的请求模型覆盖情况。旧详情及索引按已知 detector_revision 解释，未知版本省略该字段。查看历史不写回重新评分的结果。巡检沿用原有完整结果比较和恢复基线，库外提示随通知发送。
+
 ## v0.2.0 巡检与通知
 
 `inspection`以宿主私有inspections/catalog保存最多20计划，rounds保存每计划最近20轮摘要，使用版本写入和进程内互斥。轮次及下一触发时间先落盘，再把使用确定性record ID的账号任务入队；重启把未完成轮次标记中断，不恢复模型队列。下一次时间按保存的锚点向前跨越全部错过周期，避免补跑。维护阶段和管理员操作共用同一状态机。
@@ -66,3 +74,10 @@ Telegram配置由宿主握手注入；secretFields仅为telegramBotToken，teleg
 新增管理接口：GET api/inspection；POST api/inspection/save、api/inspection/action、api/inspection/key、api/telegram/test。保存/操作携带expectedVersion用于多页冲突检查。action为enable/pause/run/stop/delete/retry，retry额外携带roundId。新计划保存为暂停；“run”复用定时路径准备/提交，但不修改定时间隔。
 
 历史Record增加可选inspection字段，旧数据缺省为None，不修改原两命名空间schema。**回退限制**：新inspections/rounds有数据后，宿主拒绝降级到未声明它们的0.1.0。优先停用插件并保全状态；需手动功能时使用声明相同命名空间的修复包。直接降级须另行导出/审核清理新命名空间，不删除原历史，不恢复旧库覆盖其他业务数据。安装后尚未创建新状态时可以切回原包。
+
+
+## v0.3.1 手动选择
+
+`GET api/snapshot` 返回 `manualPreferences`，含 `choices` 和 `version`。首次读取四项默认值，版本为 null。显式选择通过 `POST api/manual-preferences` 提交 `{ choices, expectedVersion }`。私有状态键 `inspections/manual-preferences` 独立于计划目录，仅保存分组 ID、执行 Key ID、请求模型与 1–3 的并发数。保存时核验新选分组和 Key，宿主按精确版本写入。重复提交相同值不增长版本，过期的不同值返回 409。
+
+浏览器先取目录和偏好，再按 Key 读取模型。用户切换 Key 时废弃旧请求的结果；读取失败仍保留已保存的模型。对失效的分组无可执行的批量账号范围，明确重选后恢复操作。多标签页的过期写入需重新读取后选择。账号勾选与巡检设置有各自的生命周期。

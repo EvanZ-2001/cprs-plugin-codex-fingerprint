@@ -3,7 +3,7 @@ import { applyTheme, createTheme } from '@codex-proxy/ui/theme'
 
 export function installPreview() {
   const record: Record = { id: 'demo-record', time: '2026-11-02T12:00:00Z', model: 'gpt-6.1-sol', status: 'completed', error: null, concurrency: 3, duration_ms: 18000, detector_revision: 'sha256:preview', usage: { input_tokens: 42000, output_tokens: 2400, reasoning_tokens: 0 }, samples: [{ prompt: '请凭第一反应写出 300 个整数（模拟数据）', instructions: '', text: '287, 43, 196, 8, 331, 154…（模拟数据）', expected_count: 300, parsed_numbers: 300, accepted: true, attempts: 1, error: null }], attribution: { decision: '', prediction: 'gpt-5.6-luna', prediction_name: 'gpt-5.6-luna', probability: 0.982, family_prediction_name: 'GPT', used_outputs: 3, results: [{ model: 'gpt-5.6-luna', display_name: 'gpt-5.6-luna', family_name: 'GPT', probability: 0.982, score: 2 }, { model: 'gpt-6-astra', display_name: 'gpt-6-astra/6.1-sol', family_name: 'GPT', probability: 0.018, score: 1 }] } }
-  const snapshot: Snapshot = { groups: [{ id: 'demo-group', name: '示例订阅分组', enabled: true }], keys: [{ id: 'demo-key', name: '示例检测 Key', enabled: true }], accounts: [{ id: 'demo-1', name: '示例订阅账号 A', email: null, enabled: true, groupIds: ['demo-group'], records: [record], running: null }, { id: 'demo-2', name: '示例订阅账号 B', email: null, enabled: true, groupIds: ['demo-group'], records: [], running: null }], aliases: { 'gpt-6.1-sol': 'gpt-6-astra' }, storageError: null, detectorRevision: 'preview' }
+  const snapshot: Snapshot = { manualPreferences: { version: null, choices: { groupId: '', clientKeyId: '', model: '', concurrency: 1 } }, groups: [{ id: 'demo-group', name: '示例订阅分组', enabled: true }], keys: [{ id: 'demo-key', name: '示例检测 Key', enabled: true }], accounts: [{ id: 'demo-1', name: '示例订阅账号 A', email: null, enabled: true, groupIds: ['demo-group'], records: [record], running: null }, { id: 'demo-2', name: '示例订阅账号 B', email: null, enabled: true, groupIds: ['demo-group'], records: [], running: null }], aliases: { 'gpt-6.1-sol': 'gpt-6-astra' }, storageError: null, detectorRevision: 'preview' }
   const inspections: InspectionSnapshot = {
     version: 1,
     keyScopes: { 'demo-key': { groupIds: ['demo-group'], error: null } },
@@ -38,6 +38,12 @@ export function installPreview() {
         inspections.plans = inspections.plans.filter(p => p.id !== body.id)
       inspections.version = (inspections.version || 0) + 1
       value = { ok: true }
+    }
+    if (input.path === 'api/manual-preferences') {
+      const { choices } = JSON.parse(input.body || '{}')
+      const version = (snapshot.manualPreferences.version ?? 0) + 1
+      snapshot.manualPreferences = { choices, version }
+      value = { version }
     }
     if (input.path === 'api/snapshot')
       value = snapshot

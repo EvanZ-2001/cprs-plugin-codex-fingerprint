@@ -95,11 +95,38 @@ static DETECTOR: LazyLock<Detector> = LazyLock::new(|| {
     }
 });
 
-pub fn revision() -> String {
+const LEGACY_REVISION: &str =
+    "sha256:9ac93e5e580f5bac887f97a20bfae15d0a3ad08c6372e4b3552fce6708078a80";
+static LEGACY_IDS: LazyLock<Vec<String>> = LazyLock::new(|| {
+    serde_json::from_slice(include_bytes!("../../data/model-ids-64.json"))
+        .expect("旧版模型列表损坏")
+});
+
+static REVISION: LazyLock<String> = LazyLock::new(|| {
     format!(
         "sha256:{:x}",
         Sha256::digest(include_bytes!("../../data/shared_detector.bin"))
     )
+});
+pub fn revision() -> &'static str {
+    &REVISION
+}
+
+pub fn covers(model: &str) -> bool {
+    let id = model_id(model);
+    DETECTOR.models["models"]
+        .as_array()
+        .expect("固定模型列表")
+        .iter()
+        .any(|m| m["id"].as_str() == Some(id.as_str()))
+}
+
+pub fn coverage_at(revision_id: &str, model: &str) -> Option<bool> {
+    match revision_id {
+        LEGACY_REVISION => Some(LEGACY_IDS.contains(&model_id(model))),
+        id if id == revision() => Some(covers(model)),
+        _ => None,
+    }
 }
 
 pub fn model_id(model: &str) -> String {

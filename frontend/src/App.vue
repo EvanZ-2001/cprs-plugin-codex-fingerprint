@@ -3,6 +3,7 @@ import { ZButton, ZCard, ZCheckbox, ZConfigProvider, ZDialog, ZSelect } from '@c
 import { zhHans } from '@codex-proxy/ui/locale'
 import { ChevronDown, Fingerprint, RefreshCw, Square, Trash2 } from '@lucide/vue'
 import { ref } from 'vue'
+import AccountHistoryStrip from './components/AccountHistoryStrip.vue'
 import InspectionPanel from './components/InspectionPanel.vue'
 import RecordDetail from './components/RecordDetail.vue'
 import { useFingerprint } from './composables/useFingerprint'
@@ -11,7 +12,6 @@ import { outcome, percent, timestamp } from './presenter'
 defineProps<{ preview: boolean }>()
 const { snapshot, loading, error, notice, busy, group, key, model, concurrency, models, modelsLoading, groupMissing, keyMissing, modelMissing, modelError, saveError, saving, ready, persist, loadModels, selected, expanded, detail, detailOpen, confirmClear, clearIds, visible, available, targets, running, refresh, run, cancel, askClear, clear, showDetail, select, expand, selectAll } = useFingerprint()
 const tab = ref('manual')
-const tones: { [key: string]: string } = { neutral: 'text-z-text-secondary', warning: 'text-z-warning', success: 'text-z-success', error: 'text-z-error' }
 </script>
 
 <template>
@@ -113,7 +113,7 @@ const tones: { [key: string]: string } = { neutral: 'text-z-text-secondary', war
           </div>
           <div v-else class="space-y-2">
             <article v-for="account in visible" :key="account.id" class="rounded-z bg-z-fill-quaternary p-4">
-              <div class="grid grid-cols-1 items-center gap-4 lg:grid-cols-[minmax(12rem,1fr)_minmax(12rem,1fr)_auto]">
+              <div class="grid grid-cols-1 items-center gap-4 lg:grid-cols-[minmax(8rem,1fr)_minmax(0,2fr)_auto]">
                 <div class="flex min-w-0 items-center gap-3">
                   <ZCheckbox :model-value="selected.includes(account.id)" :disabled="!account.enabled || !!account.running" :aria-label="`选择 ${account.name}`" @change="select(account.id, $event)" /><div class="min-w-0">
                     <p class="break-words font-semibold">
@@ -123,20 +123,10 @@ const tones: { [key: string]: string } = { neutral: 'text-z-text-secondary', war
                     </p>
                   </div>
                 </div>
-                <div v-if="account.running" class="text-z-primary">
-                  <p class="font-semibold">
-                    {{ account.running.cancelling ? '正在停止' : account.running.status === 'queued' ? '等待执行' : '正在检测' }} · {{ account.running.done }} / 3
-                  </p><p class="mt-1 font-mono text-z-xs text-z-text-secondary">
-                    {{ account.running.model }}
-                  </p>
-                </div>
-                <div v-else>
-                  <p class="break-all font-semibold" :class="tones[outcome(account.records.at(-1), snapshot.aliases).tone]">
-                    {{ outcome(account.records.at(-1), snapshot.aliases).label }} <span v-if="account.records.at(-1)?.reference_covered !== false && account.records.at(-1)?.attribution?.probability != null" class="ml-2 font-mono">{{ percent(account.records.at(-1)?.attribution?.probability) }}</span>
-                  </p><p class="mt-1 text-z-xs text-z-text-secondary">
-                    {{ outcome(account.records.at(-1), snapshot.aliases).detail }}
-                  </p><p v-if="account.records.length" class="mt-1 font-mono text-z-xs text-z-text-tertiary">
-                    {{ account.records.at(-1)?.model }}
+                <div class="min-w-0">
+                  <AccountHistoryStrip :records="account.records" />
+                  <p v-if="account.running" class="mt-2 text-z-xs text-z-primary">
+                    {{ account.running.cancelling ? '正在停止' : account.running.status === 'queued' ? '等待执行' : '正在检测' }} · {{ account.running.done }} / 3 · {{ account.running.model }}
                   </p>
                 </div>
                 <div class="flex flex-wrap gap-2">

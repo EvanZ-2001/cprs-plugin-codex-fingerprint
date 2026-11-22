@@ -3,7 +3,8 @@ export interface Attribution { decision: string, prediction: string, prediction_
 export interface Usage { input_tokens: number | null, output_tokens: number | null, reasoning_tokens: number | null }
 export interface Sample { prompt: string, instructions: string, text: string, expected_count: number, parsed_numbers: number, accepted: boolean, attempts: number, error: string | null }
 export interface Record { reference_covered?: boolean, inspection?: { plan_id: string, round_id: string, group_ids: string[] }, id: string, time: string, model: string, status: string, error: string | null, concurrency: number, duration_ms: number, detector_revision: string, attribution: Attribution | null, usage: Usage, samples: Sample[] }
-export interface Account { id: string, name: string, email: string | null, enabled: boolean, groupIds: string[], records: Record[], running: { model: string, done: number, total: number, status: string, cancelling: boolean } | null }
+export interface SnapshotRecord extends Record { verdict: 'consistent' | 'mismatch' | 'queued' | 'running' | 'cancelled' | 'failed' | 'interrupted' | 'inconclusive' }
+export interface Account { id: string, name: string, email: string | null, enabled: boolean, groupIds: string[], records: SnapshotRecord[], running: { model: string, done: number, total: number, status: string, cancelling: boolean } | null }
 export interface ManualChoices { groupId: string, clientKeyId: string, model: string, concurrency: number }
 export interface ManualPreferences { choices: ManualChoices, version: number | null }
 export interface Snapshot { manualPreferences: ManualPreferences, accounts: Account[], keys: { id: string, name: string, enabled: boolean }[], groups: { id: string, name: string, enabled: boolean }[], storageError: string | null, detectorRevision: string, aliases: { [key: string]: string } }

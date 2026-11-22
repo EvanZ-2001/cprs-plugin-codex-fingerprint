@@ -17,6 +17,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::Arc};
 
+#[derive(Serialize)]
+struct SnapshotRecord<'a> {
+    #[serde(flatten)]
+    record: storage::Record,
+    verdict: &'a str,
+}
+
 pub fn registration() -> ManagementRegistration {
     ManagementRegistration {
         routes: [
@@ -272,13 +279,31 @@ async fn route(
             let mut rows = Vec::new();
             for account in accounts {
                 let history = jobs.history(&call.host, &account.account_id).await?;
-                let running = jobs
+                let active = jobs
                     .active
                     .lock()
                     .await
                     .get(&account.account_id)
-                    .map(|a| a.progress.clone());
-                rows.push(json!({"id":account.account_id,"name":account.name,"email":account.email,"groupIds":account.group_ids,"enabled":account.enabled,"running":running,"records":history.records.iter().map(|r|r.summary().with_reference_coverage()).collect::<Vec<_>>() }));
+                    .map(|a| (a.record_id.clone(), a.progress.clone()));
+                let records: Vec<_> = history
+                    .records
+                    .iter()
+                    .map(|record| {
+                        let verdict = match &active {
+                            Some((id, progress)) if id == &record.id => progress.status.as_str(),
+                            _ => crate::inspection::classify(record),
+                        };
+                        SnapshotRecord {
+                            record: record.summary().with_reference_coverage(),
+                            verdict,
+                        }
+                    })
+                    .collect();
+                rows.push(json!({
+                    "id": account.account_id, "name": account.name, "email": account.email,
+                    "groupIds": account.group_ids, "enabled": account.enabled,
+                    "running": active.as_ref().map(|(_, progress)| progress), "records": records
+                }));
             }
             Ok(
                 json!({"manualPreferences":{"choices":choices,"version":version},"accounts":rows,"keys":keys,"groups":groups,"storageError":*jobs.storage_error.lock().await,"detectorRevision":detector::revision(),"aliases":{"gpt-6.1-sol":"gpt-6-astra","deepseek-flash":"deepseek-v4.1-flash-1017"}}),

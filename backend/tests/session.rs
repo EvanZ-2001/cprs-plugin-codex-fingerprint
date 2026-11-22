@@ -177,6 +177,14 @@ async fn manual_run_is_pinned_and_persists_after_new_session() {
     assert_eq!(status, 200);
     assert_eq!(value["started"], 1);
     assert_eq!(fake.executions, 0);
+    let (status, snapshot) = peer
+        .api("GET", "api/snapshot", None, |m, p, b| {
+            fake.callback(m, p, b)
+        })
+        .await;
+    assert_eq!(status, 200);
+    let queued = &snapshot["accounts"][0]["records"][0];
+    assert_eq!(queued["verdict"], "queued");
     peer.call_with(
         "plugin.reconcile",
         Stage::Maintenance,
@@ -191,8 +199,24 @@ async fn manual_run_is_pinned_and_persists_after_new_session() {
     assert_eq!(record["status"], "completed");
     assert_eq!(record["usage"]["input_tokens"], 42000);
     assert!(record["samples"].as_array().unwrap().is_empty());
+    assert!(record.get("verdict").is_none());
     drop(peer);
     let mut peer = Peer::start().await;
+    let (status, snapshot) = peer
+        .api("GET", "api/snapshot", None, |m, p, b| {
+            fake.callback(m, p, b)
+        })
+        .await;
+    assert_eq!(status, 200);
+    let history = snapshot["accounts"][0]["records"].as_array().unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0]["id"], queued["id"]);
+    let saved: cprs_plugin_codex_fingerprint::storage::Record =
+        serde_json::from_value(record.clone()).unwrap();
+    assert_eq!(
+        history[0]["verdict"],
+        cprs_plugin_codex_fingerprint::inspection::classify(&saved)
+    );
     let (status, reloaded) = peer
         .api(
             "POST",

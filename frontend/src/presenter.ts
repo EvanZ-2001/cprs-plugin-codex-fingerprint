@@ -1,4 +1,4 @@
-import type { Record } from './api/types'
+import type { Record, SnapshotRecord } from './api/types'
 
 export const percent = (n: number | null | undefined) => n == null ? '—' : `${(n * 100).toFixed(1)}%`
 
@@ -27,5 +27,33 @@ export function outcome(record: Record | undefined, aliases: { [key: string]: st
   return { label: a.prediction_name, detail: `${same ? '与测试模型一致' : '与测试模型不一致'}${record.status === 'partial' ? ' · 部分结果' : ''}`, tone: same ? 'success' : 'warning' }
 }
 
-export const timestamp = (s: string) => new Date(s).toLocaleString('zh-CN', { hour12: false })
+export function timestamp(s: string) {
+  const date = new Date(s)
+  return Number.isFinite(date.getTime()) ? date.toLocaleString('zh-CN', { hour12: false }) : '时间未知'
+}
+
+const verdictLabels = {
+  consistent: '符合预期',
+  mismatch: '不符合预期',
+  queued: '等待执行',
+  running: '正在检测',
+  cancelled: '已停止',
+  failed: '检测失败',
+  interrupted: '检测中断',
+  inconclusive: '无法判定',
+}
+
+export function recentResults(records: SnapshotRecord[]) {
+  const cells = records.slice(-20).map((record) => {
+    const time = timestamp(record.time)
+    const label = [time, record.inspection ? '巡检' : '手动', record.model, verdictLabels[record.verdict]]
+    if (record.reference_covered === false)
+      label.push('参考库未覆盖')
+    return { id: record.id, verdict: record.verdict, title: label.join(' · '), time }
+  })
+  const passed = cells.filter(c => c.verdict === 'consistent').length
+  const evaluated = passed + cells.filter(c => c.verdict === 'mismatch').length
+  return { cells, padding: 20 - cells.length, passed, evaluated, rate: percent(evaluated ? passed / evaluated : null), latest: cells.at(-1)?.time ?? '尚无检测' }
+}
+
 export const tokens = (n: number | null) => n == null ? '未知' : n.toLocaleString('zh-CN')

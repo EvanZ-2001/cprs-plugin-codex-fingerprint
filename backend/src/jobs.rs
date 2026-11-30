@@ -67,9 +67,10 @@ impl Jobs {
         account: String,
         key: String,
         model: String,
+        effort: Option<model::ReasoningEffort>,
         concurrency: usize,
     ) -> Result<bool, PluginFault> {
-        self.submit_inspection(host, account, key, model, concurrency, None)
+        self.submit_inspection(host, account, key, model, effort, concurrency, None)
             .await
     }
 
@@ -80,6 +81,7 @@ impl Jobs {
         account: String,
         key: String,
         model: String,
+        effort: Option<model::ReasoningEffort>,
         concurrency: usize,
         inspection: Option<storage::InspectionOrigin>,
     ) -> Result<bool, PluginFault> {
@@ -94,6 +96,7 @@ impl Jobs {
                 |o| inspection_record_id(&o.round_id, &account),
             ),
             model: model.clone(),
+            reasoning_effort: effort,
             time: chrono::Utc::now().to_rfc3339(),
             status: "queued".into(),
             error: None,
@@ -201,6 +204,7 @@ impl Jobs {
                         &job.account,
                         &job.key,
                         &job.record.model,
+                        job.record.reasoning_effort,
                         sample,
                         &job.cancel,
                     )

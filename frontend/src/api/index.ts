@@ -1,4 +1,4 @@
-import type { InspectionSnapshot, ManualChoices, PlanForm, Record, Snapshot } from './types'
+import type { InspectionSnapshot, ManualChoices, PlanForm, ReasoningEffort, Record, Snapshot } from './types'
 
 export class RequestError extends Error {
   constructor(message: string, readonly status: number) { super(message) }
@@ -22,9 +22,10 @@ export const api = {
   keyScope: (clientKeyId: string) => request<{ groupIds: string[] }>('api/inspection/key', { clientKeyId }),
   testTelegram: () => request<{ sent: boolean }>('api/telegram/test', {}),
   savePreferences: (choices: ManualChoices, expectedVersion: number | null) => request<{ version: number | null }>('api/manual-preferences', { choices, expectedVersion }),
+  saveEffort: (reasoningEffort: ReasoningEffort | null, expectedVersion: number | null) => request<{ version: number | null }>('api/manual-reasoning-effort', { choice: { reasoningEffort }, expectedVersion }),
   snapshot: () => request<Snapshot>('api/snapshot'),
   models: (clientKeyId: string) => request<{ models: string[] }>('api/models', { clientKeyId }),
-  run: (body: { accountIds: string[], groupId: string | null, clientKeyId: string, model: string, concurrency: number }) => request<{ started: number, busy: number }>('api/run', body),
+  run: (body: { accountIds: string[], groupId: string | null, clientKeyId: string, model: string, reasoningEffort: ReasoningEffort | null, concurrency: number }) => request<{ started: number, busy: number }>('api/run', body),
   cancel: (accountIds: string[]) => request<{ cancelled: number }>('api/cancel', { accountIds }),
   clear: (accountIds: string[]) => request<{ cleared: number }>('api/clear', { accountIds }),
   record: (accountId: string, id: string) => request<Record>('api/record', { accountId, id }),

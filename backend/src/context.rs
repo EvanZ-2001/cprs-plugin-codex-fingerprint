@@ -1,9 +1,16 @@
 //! 参考插件的新会话完整上下文，协议发送与客户端身份由宿主持有
+use crate::model::ReasoningEffort;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-pub fn request(account: &str, model: &str, instructions: &str, prompt: &str) -> Value {
+pub fn request(
+    account: &str,
+    model: &str,
+    effort: Option<ReasoningEffort>,
+    instructions: &str,
+    prompt: &str,
+) -> Value {
     let context: Value =
         serde_json::from_slice(include_bytes!("../data/codex_context.json")).expect("固定上下文");
     let thread = Uuid::now_v7();
@@ -61,5 +68,9 @@ pub fn request(account: &str, model: &str, instructions: &str, prompt: &str) -> 
         vec![("user.text".into(), prompt.into())],
     ));
     let metadata = json!({"installation_id":installation,"session_id":thread,"thread_id":thread,"agent_name":"/root","turn_id":turn,"window_id":window,"window_number":0,"context_window_id":Uuid::now_v7(),"request_kind":"turn","history_initialization":"new","root_turn_id":turn,"thread_source":"user","turn_trigger":"user","sandbox":"seccomp","sandbox_mode":"workspace-write","auto_review_enabled":true,"node_repl_auto_review_required":true,"node_repl_disabled":false,"turn_started_at_unix_ms":now.timestamp_millis(),"analytics_enabled":true,"model":model});
-    json!({"model":model,"stream":true,"input":input,"tool_choice":"auto","parallel_tool_calls":false,"reasoning":{"context":"all_turns"},"store":false,"include":["reasoning.encrypted_content"],"prompt_cache_key":thread,"text":{"verbosity":"low"},"client_metadata":{"thread_id":thread,"x-codex-window-id":window,"turn_id":turn,"root_turn_id":turn,"x-codex-turn-metadata":metadata.to_string(),"x-codex-installation-id":installation,"session_id":thread}})
+    let mut reasoning = json!({"context":"all_turns"});
+    if let Some(effort) = effort {
+        reasoning["effort"] = json!(effort);
+    }
+    json!({"model":model,"stream":true,"input":input,"tool_choice":"auto","parallel_tool_calls":false,"reasoning":reasoning,"store":false,"include":["reasoning.encrypted_content"],"prompt_cache_key":thread,"text":{"verbosity":"low"},"client_metadata":{"thread_id":thread,"x-codex-window-id":window,"turn_id":turn,"root_turn_id":turn,"x-codex-turn-metadata":metadata.to_string(),"x-codex-installation-id":installation,"session_id":thread}})
 }

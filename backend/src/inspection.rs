@@ -2,6 +2,7 @@
 use crate::{
     api, detector, host,
     jobs::{Jobs, inspection_record_id},
+    model::ReasoningEffort,
     storage::{self, InspectionOrigin, Record},
     telegram::{Notification, Telegram},
 };
@@ -29,6 +30,8 @@ pub struct Plan {
     pub name: String,
     pub client_key_id: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
     pub interval_hours: u32,
     pub concurrency: usize,
     pub notify: bool,
@@ -53,6 +56,8 @@ pub struct Round {
     pub plan_id: String,
     pub plan_name: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
     pub trigger: String,
     pub started_at: i64,
     pub finished_at: Option<i64>,
@@ -82,6 +87,7 @@ pub struct Save {
     pub name: String,
     pub client_key_id: String,
     pub model: String,
+    pub reasoning_effort: Option<ReasoningEffort>,
     pub interval_hours: u32,
     pub concurrency: usize,
     pub notify: bool,
@@ -221,17 +227,24 @@ impl Inspector {
             if p.active_round.is_some() {
                 return Err(conflict("请先停止本轮再编辑计划"));
             }
-            let scope_changed = p.client_key_id != req.client_key_id || p.model != req.model;
+            let scope_changed = p.client_key_id != req.client_key_id || p.model != req.model.trim();
+            let effort_changed = p.reasoning_effort != req.reasoning_effort;
+            let reschedule = scope_changed
+                || p.interval_hours != req.interval_hours
+                || p.name != req.name.trim()
+                || p.concurrency != req.concurrency
+                || p.notify != req.notify;
+            p.reasoning_effort = req.reasoning_effort;
             p.name = req.name.trim().into();
             p.client_key_id = req.client_key_id;
             p.model = req.model.trim().into();
             p.interval_hours = req.interval_hours;
             p.concurrency = req.concurrency;
             p.notify = req.notify;
-            if scope_changed {
+            if scope_changed || effort_changed {
                 p.outcomes.clear();
             }
-            if p.enabled {
+            if p.enabled && reschedule {
                 p.next_at = now() + i64::from(p.interval_hours) * 3600;
             }
             p.paused_reason = None;
@@ -246,6 +259,7 @@ impl Inspector {
                 name: req.name.trim().into(),
                 client_key_id: req.client_key_id,
                 model: req.model.trim().into(),
+                reasoning_effort: req.reasoning_effort,
                 interval_hours: req.interval_hours,
                 concurrency: req.concurrency,
                 notify: req.notify,
@@ -432,6 +446,7 @@ impl Inspector {
             plan_id: p.id.clone(),
             plan_name: p.name.clone(),
             model: p.model.clone(),
+            reasoning_effort: p.reasoning_effort,
             reference_covered: Some(detector::covers(&p.model)),
             trigger: trigger.into(),
             started_at: now(),
@@ -465,7 +480,8 @@ impl Inspector {
                     h,
                     e.account_id.clone(),
                     p.client_key_id.clone(),
-                    p.model.clone(),
+                    r.model.clone(),
+                    r.reasoning_effort,
                     p.concurrency,
                     Some(origin),
                 )
@@ -611,6 +627,7 @@ impl Inspector {
                         plan_id: p.id.clone(),
                         plan_name: p.name.clone(),
                         model: p.model.clone(),
+                        reasoning_effort: p.reasoning_effort,
                         reference_covered: Some(detector::covers(&p.model)),
                         trigger: "scheduled".into(),
                         started_at: now(),

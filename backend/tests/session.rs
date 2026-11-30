@@ -19,6 +19,8 @@ struct FakeHost {
     closes: usize,
     fail: bool,
     expected_model: Option<String>,
+    expected_effort: Option<String>,
+    transient_failures: usize,
     body_reads: usize,
     body: Vec<u8>,
     account_count: usize,
@@ -112,7 +114,19 @@ impl FakeHost {
                 assert_eq!(body["model"], self.expected_model.as_deref().unwrap_or("gpt-6.1-sol"));
                 assert!(!body["store"].as_bool().unwrap());
                 assert!(payload.len() > 30000);
+                let reasoning = &body["reasoning"];
+                assert_eq!(reasoning["context"], "all_turns");
+                match &self.expected_effort {
+                    Some(effort) => assert_eq!(reasoning["effort"].as_str(), Some(effort.as_str())),
+                    None => assert!(reasoning.get("effort").is_none()),
+                }
                 self.executions += 1;
+                if self.transient_failures > 0 {
+                    self.transient_failures -= 1;
+                    let mut fault = PluginFault::new(ErrorCode::Upstream, "临时故障");
+                    fault.http_status = Some(503);
+                    return Err(fault);
+                }
                 if self.fail {
                     let mut error =
                         PluginFault::new(ErrorCode::Rejected, "private data must not be persisted");
@@ -465,12 +479,51 @@ async fn schedule_waits_for_due_and_does_not_replay_after_restart() {
         .as_i64()
         .unwrap();
     assert!((21595..=21605).contains(&(next - chrono::Utc::now().timestamp())));
+    let original_due = next - 3600;
+    let catalog = &mut fake.state.get_mut("inspections:catalog").unwrap().1;
+    catalog["plans"][0]["nextAt"] = json!(original_due);
+    catalog["plans"][0]["outcomes"] = json!({"test-account":"mismatch"});
+    let version = fake.state["inspections:catalog"].0;
+    let edit = json!({"id":id,"expectedVersion":version,"name":"三组巡检","clientKeyId":"test-key","model":"gpt-6.1-sol","intervalHours":6,"concurrency":1,"notify":false,"reasoningEffort":"max"});
+    let (status, _) = peer
+        .api(
+            "POST",
+            "api/inspection/save",
+            Some(edit.clone()),
+            |m, p, b| fake.callback(m, p, b),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let plan = &fake.state["inspections:catalog"].1["plans"][0];
+    assert_eq!(plan["nextAt"], original_due);
+    assert_eq!(plan["outcomes"], json!({}));
+    let mut repeat = edit;
+    repeat["expectedVersion"] = json!(fake.state["inspections:catalog"].0);
+    let (status, _) = peer
+        .api("POST", "api/inspection/save", Some(repeat), |m, p, b| {
+            fake.callback(m, p, b)
+        })
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        fake.state["inspections:catalog"].1["plans"][0]["nextAt"],
+        original_due
+    );
+    fake.expected_effort = Some("max".into());
     maintain(&mut peer, &mut fake).await;
     assert_eq!(fake.executions, 0);
     fake.state.get_mut("inspections:catalog").unwrap().1["plans"][0]["nextAt"] =
         json!(chrono::Utc::now().timestamp() - 1);
     maintain(&mut peer, &mut fake).await;
     assert_eq!(fake.executions, 3);
+    let plan = &fake.state["inspections:catalog"].1["plans"][0];
+    let round = &fake.state[&format!("rounds:{}", plan["rounds"][0].as_str().unwrap())].1;
+    assert_eq!(round["reasoningEffort"], "max");
+    assert_eq!(round["trigger"], "scheduled");
+    assert_eq!(
+        fake.state["history:test-account"].1["records"][0]["reasoning_effort"],
+        "max"
+    );
     maintain(&mut peer, &mut fake).await;
     assert_eq!(fake.executions, 3);
     fake.state.get_mut("inspections:catalog").unwrap().1["plans"][0]["nextAt"] =
@@ -726,4 +779,133 @@ async fn manual_preferences_persist_without_running_and_reject_stale_or_invalid_
     assert_eq!(host.state.len(), 1);
     assert_eq!(host.state["inspections:manual-preferences"].1, choices);
     assert_eq!(host.executions, 0);
+}
+
+#[tokio::test]
+async fn explicit_effort_is_frozen_for_every_challenge_and_retry() {
+    let mut peer = Peer::start().await;
+    let mut fake = FakeHost {
+        allowed: true,
+        transient_failures: 1,
+        ..Default::default()
+    };
+    for effort in ["low", "medium", "high", "xhigh", "max"] {
+        let mut body = run("test-group");
+        body["reasoningEffort"] = json!(effort);
+        let (status, _) = peer
+            .api("POST", "api/run", Some(body), |m, p, b| {
+                fake.callback(m, p, b)
+            })
+            .await;
+        assert_eq!(status, 200);
+        let before = fake.executions;
+        fake.expected_effort = Some(effort.into());
+        maintain(&mut peer, &mut fake).await;
+        assert_eq!(
+            fake.executions - before,
+            if effort == "low" { 4 } else { 3 }
+        );
+        let history = fake.state["history:test-account"].1["records"]
+            .as_array()
+            .unwrap();
+        let record = history.last().unwrap();
+        assert_eq!(record["reasoning_effort"], effort);
+        let (status, detail) = peer
+            .api(
+                "POST",
+                "api/record",
+                Some(json!({"accountId":"test-account","id":record["id"]})),
+                |m, p, b| fake.callback(m, p, b),
+            )
+            .await;
+        assert_eq!(status, 200);
+        assert_eq!(detail["reasoning_effort"], effort);
+        assert_eq!(detail["status"], "completed");
+    }
+}
+
+#[tokio::test]
+async fn effort_preference_uses_its_own_version_and_rejects_unknown_levels() {
+    let mut peer = Peer::start().await;
+    let mut fake = FakeHost::default();
+    let prefs = json!({"groupId":"","clientKeyId":"","model":"","concurrency":2});
+    let (status, _) = peer
+        .api(
+            "POST",
+            "api/manual-preferences",
+            Some(json!({"choices":prefs,"expectedVersion":null})),
+            |m, p, b| fake.callback(m, p, b),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let old = fake.state["inspections:manual-preferences"].clone();
+    let save = json!({"choice":{"reasoningEffort":"high"},"expectedVersion":null});
+    let (status, result) = peer
+        .api(
+            "POST",
+            "api/manual-reasoning-effort",
+            Some(save),
+            |m, p, b| fake.callback(m, p, b),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let version = result["version"].clone();
+    let stale = json!({"choice":{"reasoningEffort":"low"},"expectedVersion":null});
+    assert_eq!(
+        peer.api(
+            "POST",
+            "api/manual-reasoning-effort",
+            Some(stale),
+            |m, p, b| fake.callback(m, p, b)
+        )
+        .await
+        .0,
+        409
+    );
+    let (_, snap) = peer
+        .api("GET", "api/snapshot", None, |m, p, b| {
+            fake.callback(m, p, b)
+        })
+        .await;
+    assert_eq!(
+        snap["manualReasoningEffort"],
+        json!({"choice":{"reasoningEffort":"high"},"version":version})
+    );
+    assert_eq!(fake.state["inspections:manual-preferences"], old);
+    let mut bad_run = run("test-group");
+    bad_run["reasoningEffort"] = json!("ultra");
+    let bad_plan = json!({"name":"无效","clientKeyId":"test-key","model":"gpt-6.1-sol","intervalHours":1,"concurrency":1,"notify":false,"reasoningEffort":"ultra"});
+    for (route, body) in [
+        ("api/run", bad_run),
+        ("api/inspection/save", bad_plan),
+        (
+            "api/manual-reasoning-effort",
+            json!({"choice":{"reasoningEffort":"ultra"},"expectedVersion":version}),
+        ),
+    ] {
+        assert_eq!(
+            peer.api("POST", route, Some(body), |m, p, b| fake.callback(m, p, b))
+                .await
+                .0,
+            400
+        );
+    }
+    assert_eq!(fake.executions, 0);
+    assert_eq!(fake.state.len(), 2);
+    let clear = json!({"choice":{"reasoningEffort":null},"expectedVersion":version});
+    assert_eq!(
+        peer.api(
+            "POST",
+            "api/manual-reasoning-effort",
+            Some(clear),
+            |m, p, b| fake.callback(m, p, b)
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        fake.state["inspections:manual-reasoning-effort"].1,
+        json!({"reasoningEffort":null})
+    );
 }

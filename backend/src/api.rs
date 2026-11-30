@@ -1,5 +1,5 @@
 //! 管理页面接口，账号范围由宿主事实与所选 Key 双重校验
-use crate::{detector, host, inspection::Inspector, jobs::Jobs, storage};
+use crate::{detector, host, inspection::Inspector, jobs::Jobs, model::ReasoningEffort, storage};
 use gateway_plugin_sdk::{
     ErrorCode, PluginFault,
     call::{
@@ -29,6 +29,7 @@ pub fn registration() -> ManagementRegistration {
         routes: [
             ("GET", "api/snapshot"),
             ("POST", "api/manual-preferences"),
+            ("POST", "api/manual-reasoning-effort"),
             ("POST", "api/models"),
             ("POST", "api/run"),
             ("POST", "api/cancel"),
@@ -108,6 +109,7 @@ struct Run {
     group_id: Option<String>,
     client_key_id: String,
     model: String,
+    reasoning_effort: Option<ReasoningEffort>,
     #[serde(default = "default_concurrency")]
     concurrency: usize,
 }
@@ -211,6 +213,45 @@ async fn save_preferences(call: &TypedCall<ManagementRequest>) -> Result<Value, 
     Ok(json!({ "version": next }))
 }
 
+const MANUAL_EFFORT: &str = "manual-reasoning-effort";
+
+#[derive(Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EffortPreference {
+    reasoning_effort: Option<ReasoningEffort>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SaveEffort {
+    choice: EffortPreference,
+    expected_version: Option<u64>,
+}
+
+async fn save_effort(call: &TypedCall<ManagementRequest>) -> Result<Value, PluginFault> {
+    let req: SaveEffort = decode(call)?;
+    let (current, version): (EffortPreference, _) =
+        storage::json_load(&call.host, "inspections", MANUAL_EFFORT).await?;
+    if current == req.choice {
+        return Ok(json!({"version": version}));
+    }
+    if version != req.expected_version {
+        return Err(PluginFault::new(
+            ErrorCode::Conflict,
+            "其他页面已更新思考强度，请刷新后重选",
+        ));
+    }
+    let next = storage::json_put(
+        &call.host,
+        "inspections",
+        MANUAL_EFFORT,
+        &req.choice,
+        version,
+    )
+    .await?;
+    Ok(json!({"version": next}))
+}
+
 fn default_concurrency() -> usize {
     1
 }
@@ -245,6 +286,7 @@ async fn route(
 ) -> Result<Value, PluginFault> {
     match (call.request.method.as_str(), call.request.path.as_str()) {
         ("POST", "api/manual-preferences") => save_preferences(call).await,
+        ("POST", "api/manual-reasoning-effort") => save_effort(call).await,
         ("GET", "api/inspection") => inspector.snapshot(&call.host).await,
         ("POST", "api/inspection/save") => inspector.save(&call.host, decode(call)?).await,
         ("POST", "api/inspection/action") => {
@@ -276,6 +318,8 @@ async fn route(
             let groups = groups(call).await?;
             let (choices, version): (ManualPreferences, _) =
                 storage::json_load(&call.host, "inspections", MANUAL_PREFERENCES).await?;
+            let (effort, effort_version): (EffortPreference, _) =
+                storage::json_load(&call.host, "inspections", MANUAL_EFFORT).await?;
             let mut rows = Vec::new();
             for account in accounts {
                 let history = jobs.history(&call.host, &account.account_id).await?;
@@ -306,7 +350,7 @@ async fn route(
                 }));
             }
             Ok(
-                json!({"manualPreferences":{"choices":choices,"version":version},"accounts":rows,"keys":keys,"groups":groups,"storageError":*jobs.storage_error.lock().await,"detectorRevision":detector::revision(),"aliases":{"gpt-6.1-sol":"gpt-6-astra","deepseek-flash":"deepseek-v4.1-flash-1017"}}),
+                json!({"manualPreferences":{"choices":choices,"version":version},"manualReasoningEffort":{"choice":effort,"version":effort_version},"accounts":rows,"keys":keys,"groups":groups,"storageError":*jobs.storage_error.lock().await,"detectorRevision":detector::revision(),"aliases":{"gpt-6.1-sol":"gpt-6-astra","deepseek-flash":"deepseek-v4.1-flash-1017"}}),
             )
         }
         ("POST", "api/models") => {
@@ -370,6 +414,7 @@ async fn route(
                         id,
                         req.client_key_id.clone(),
                         req.model.trim().into(),
+                        req.reasoning_effort,
                         req.concurrency,
                     )
                     .await?

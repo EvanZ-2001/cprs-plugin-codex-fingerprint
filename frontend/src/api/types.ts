@@ -1,13 +1,15 @@
+export type ReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 export interface Candidate { model: string, display_name: string, family_name: string, probability: number | null, score: number }
 export interface Attribution { decision: string, prediction: string, prediction_name: string, probability: number | null, family_prediction_name: string, used_outputs: number, results: Candidate[] }
 export interface Usage { input_tokens: number | null, output_tokens: number | null, reasoning_tokens: number | null }
 export interface Sample { prompt: string, instructions: string, text: string, expected_count: number, parsed_numbers: number, accepted: boolean, attempts: number, error: string | null }
-export interface Record { reference_covered?: boolean, inspection?: { plan_id: string, round_id: string, group_ids: string[] }, id: string, time: string, model: string, status: string, error: string | null, concurrency: number, duration_ms: number, detector_revision: string, attribution: Attribution | null, usage: Usage, samples: Sample[] }
+export interface Record { reasoning_effort?: ReasoningEffort, reference_covered?: boolean, inspection?: { plan_id: string, round_id: string, group_ids: string[] }, id: string, time: string, model: string, status: string, error: string | null, concurrency: number, duration_ms: number, detector_revision: string, attribution: Attribution | null, usage: Usage, samples: Sample[] }
 export interface SnapshotRecord extends Record { verdict: 'consistent' | 'mismatch' | 'queued' | 'running' | 'cancelled' | 'failed' | 'interrupted' | 'inconclusive' }
 export interface Account { id: string, name: string, email: string | null, enabled: boolean, groupIds: string[], records: SnapshotRecord[], running: { model: string, done: number, total: number, status: string, cancelling: boolean } | null }
 export interface ManualChoices { groupId: string, clientKeyId: string, model: string, concurrency: number }
 export interface ManualPreferences { choices: ManualChoices, version: number | null }
-export interface Snapshot { manualPreferences: ManualPreferences, accounts: Account[], keys: { id: string, name: string, enabled: boolean }[], groups: { id: string, name: string, enabled: boolean }[], storageError: string | null, detectorRevision: string, aliases: { [key: string]: string } }
+export interface ManualEffort { choice: { reasoningEffort: ReasoningEffort | null }, version: number | null }
+export interface Snapshot { manualReasoningEffort: ManualEffort, manualPreferences: ManualPreferences, accounts: Account[], keys: { id: string, name: string, enabled: boolean }[], groups: { id: string, name: string, enabled: boolean }[], storageError: string | null, detectorRevision: string, aliases: { [key: string]: string } }
 export interface Host { version: number, theme: 'light' | 'dark', request: (input: { method: string, path: string, contentType?: string, body?: string }) => Promise<{ status: number, contentType: string, body: ArrayBuffer }> }
 declare global { interface Window { codexProxyPlugin?: Host } }
 
@@ -16,6 +18,7 @@ export interface InspectionPlan {
   name: string
   clientKeyId: string
   model: string
+  reasoningEffort?: ReasoningEffort
   intervalHours: number
   concurrency: number
   notify: boolean
@@ -33,6 +36,7 @@ export interface InspectionRound {
   planId: string
   planName: string
   model: string
+  reasoningEffort?: ReasoningEffort
   trigger: string
   startedAt: number
   finishedAt: number | null
@@ -49,4 +53,4 @@ export interface InspectionSnapshot {
   version: number | null
   telegram: { enabled: boolean, configured: boolean, proxyMode: string, error: string | null }
 }
-export interface PlanForm { id: string | null, name: string, clientKeyId: string, model: string, intervalHours: number, concurrency: number, notify: boolean }
+export interface PlanForm { id: string | null, name: string, clientKeyId: string, model: string, reasoningEffort: ReasoningEffort | null, intervalHours: number, concurrency: number, notify: boolean }

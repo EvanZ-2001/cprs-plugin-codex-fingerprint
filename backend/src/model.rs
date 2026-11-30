@@ -14,9 +14,20 @@ use gateway_plugin_sdk::{
     },
     client::HostClient,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningEffort {
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
 
 pub fn retryable(fault: &PluginFault) -> bool {
     if matches!(fault.http_status, Some(401 | 403 | 429)) {
@@ -48,12 +59,14 @@ pub async fn collect(
     account: &str,
     key: &str,
     model: &str,
+    effort: Option<ReasoningEffort>,
     mut sample: Sample,
     cancel: &CancellationToken,
 ) -> Sample {
     let body = serde_json::to_vec(&context::request(
         account,
         model,
+        effort,
         &sample.instructions,
         &sample.prompt,
     ))

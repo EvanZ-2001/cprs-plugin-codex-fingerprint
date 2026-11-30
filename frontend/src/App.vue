@@ -4,13 +4,14 @@ import { zhHans } from '@codex-proxy/ui/locale'
 import { ChevronDown, Fingerprint, RefreshCw, Square, Trash2 } from '@lucide/vue'
 import { ref } from 'vue'
 import AccountHistoryStrip from './components/AccountHistoryStrip.vue'
+import EffortSelect from './components/EffortSelect.vue'
 import InspectionPanel from './components/InspectionPanel.vue'
 import RecordDetail from './components/RecordDetail.vue'
 import { useFingerprint } from './composables/useFingerprint'
 import { outcome, percent, timestamp } from './presenter'
 
 defineProps<{ preview: boolean }>()
-const { snapshot, loading, error, notice, busy, group, key, model, concurrency, models, modelsLoading, groupMissing, keyMissing, modelMissing, modelError, saveError, saving, ready, persist, loadModels, selected, expanded, detail, detailOpen, confirmClear, clearIds, visible, available, targets, running, refresh, run, cancel, askClear, clear, showDetail, select, expand, selectAll } = useFingerprint()
+const { snapshot, loading, error, notice, busy, group, key, model, reasoningEffort, concurrency, models, modelsLoading, groupMissing, keyMissing, modelMissing, modelError, saveError, saving, ready, persist, loadModels, selected, expanded, detail, detailOpen, confirmClear, clearIds, visible, available, targets, running, refresh, run, cancel, askClear, clear, showDetail, select, expand, selectAll } = useFingerprint()
 const tab = ref('manual')
 </script>
 
@@ -31,7 +32,7 @@ const tab = ref('manual')
       <InspectionPanel v-if="tab === 'inspection'" :snapshot="snapshot" @detail="showDetail" />
       <div v-show="tab === 'manual'" class="flex flex-col gap-4">
         <ZCard>
-          <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-[1.3fr_1fr_1fr_8rem]">
+          <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-[1.2fr_1fr_1fr_1fr_7rem]">
             <div>
               <p class="mb-2 text-z-sm text-z-text-secondary">
                 账号分组
@@ -46,6 +47,11 @@ const tab = ref('manual')
               <p class="mb-2 text-z-sm text-z-text-secondary">
                 请求模型
               </p><ZSelect v-model="model" :options="models.map(m => ({ value: m, label: m }))" :disabled="!ready || modelsLoading || !key" :placeholder="modelsLoading ? '读取模型中' : modelMissing ? '原模型已不可用，请重新选择' : key ? '选择模型' : '请先选择 Key'" aria-label="请求模型" />
+            </div>
+            <div>
+              <p class="mb-2 text-z-sm text-z-text-secondary">
+                思考强度
+              </p><EffortSelect v-model="reasoningEffort" :disabled="!ready" aria-label="手动思考强度" />
             </div>
             <div>
               <p class="mb-2 text-z-sm text-z-text-secondary">

@@ -9,6 +9,7 @@ fn retains_twenty_newest_and_updates_without_duplicating() {
             Record {
                 id: i.to_string(),
                 model: "gpt-6.1-sol".into(),
+                reasoning_effort: None,
                 time: String::new(),
                 status: "queued".into(),
                 error: None,

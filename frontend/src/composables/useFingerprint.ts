@@ -4,13 +4,13 @@ import { api } from '../api'
 import { defaultChoices, useManualChoices } from './useManualChoices'
 
 export function useFingerprint() {
-  const snapshot = ref<Snapshot>({ manualPreferences: { choices: defaultChoices(), version: null }, accounts: [], keys: [], groups: [], storageError: null, detectorRevision: '', aliases: {} })
+  const snapshot = ref<Snapshot>({ manualReasoningEffort: { choice: { reasoningEffort: null }, version: null }, manualPreferences: { choices: defaultChoices(), version: null }, accounts: [], keys: [], groups: [], storageError: null, detectorRevision: '', aliases: {} })
   const loading = ref(true)
   const error = ref('')
   const notice = ref('')
   const busy = ref(false)
   const manual = useManualChoices(snapshot)
-  const { group, key, model, concurrency } = manual
+  const { group, key, model, reasoningEffort, concurrency } = manual
   const selected = ref<string[]>([])
   const expanded = ref<string[]>([])
   const detail = ref<Record | null>(null)
@@ -33,7 +33,7 @@ export function useFingerprint() {
       const next = await api.snapshot()
       if (!stopped) {
         snapshot.value = next
-        manual.restore(next.manualPreferences)
+        manual.restore(next.manualPreferences, next.manualReasoningEffort)
         error.value = ''
       }
     }
@@ -68,7 +68,7 @@ export function useFingerprint() {
   const run = (ids = targets.value.map(a => a.id)) => action(async () => {
     if (!manual.ready.value || group.value === undefined || !key.value || !model.value)
       throw new Error('请确认分组、执行 Key 和请求模型')
-    const result = await api.run({ accountIds: ids, groupId: group.value || null, clientKeyId: key.value, model: model.value, concurrency: concurrency.value })
+    const result = await api.run({ accountIds: ids, groupId: group.value || null, clientKeyId: key.value, model: model.value, reasoningEffort: reasoningEffort.value, concurrency: concurrency.value })
     return `已提交 ${result.started} 个账号${result.busy ? `，${result.busy} 个正在检测` : ''}`
   })
   const cancel = (ids = running.value.map(a => a.id)) => action(async () => `已请求停止 ${(await api.cancel(ids)).cancelled} 个账号`)

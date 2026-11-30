@@ -42,7 +42,7 @@ PLUGIN_CLI="$PWD/.tools/bin/cpr-plugin" bash scripts/package
 | --- | --- |
 | `GET api/snapshot` | 账号、分组、非秘密 Key 目录、任务进度及历史摘要 |
 | `POST api/models` | `{clientKeyId}`，该 Key 可见模型 |
-| `POST api/run` | `{accountIds, groupId, clientKeyId, model, concurrency}`，1–200 个不同账号，concurrency 为 1–3 |
+| `POST api/run` | `{accountIds, groupId, clientKeyId, model, reasoningEffort?, concurrency}`，1–200 个不同账号，concurrency 为 1–3 |
 | `POST api/cancel` | `{accountIds}`，停止队列与执行中的检测 |
 | `POST api/record` | `{accountId, id}`，完整检测详情 |
 | `POST api/clear` | `{accountIds}`，清空指定账号历史 |
@@ -81,3 +81,10 @@ Telegram配置由宿主握手注入；secretFields仅为telegramBotToken，teleg
 `GET api/snapshot` 返回 `manualPreferences`，含 `choices` 和 `version`。首次读取四项默认值，版本为 null。显式选择通过 `POST api/manual-preferences` 提交 `{ choices, expectedVersion }`。私有状态键 `inspections/manual-preferences` 独立于计划目录，仅保存分组 ID、执行 Key ID、请求模型与 1–3 的并发数。保存时核验新选分组和 Key，宿主按精确版本写入。重复提交相同值不增长版本，过期的不同值返回 409。
 
 浏览器先取目录和偏好，再按 Key 读取模型。用户切换 Key 时废弃旧请求的结果；读取失败仍保留已保存的模型。对失效的分组无可执行的批量账号范围，明确重选后恢复操作。多标签页的过期写入需重新读取后选择。账号勾选与巡检设置有各自的生命周期。
+
+
+## 检测请求的思考强度
+
+手动提交和巡检计划接受可选的 `reasoningEffort`。缺省或 null 让模型使用默认强度，五个显式值为 low、medium、high、xhigh 和 max。每条任务和轮次保存其请求值，详情沿用原记录的蛇形字段名 `reasoning_effort`。默认请求保留 `reasoning.context`，显式请求在同一对象加入 `effort`。
+
+手动页从 `api/snapshot` 读取 `manualReasoningEffort`。变更仅调用 `POST api/manual-reasoning-effort`，提交 `{choice: {reasoningEffort}, expectedVersion}`。该值保存在实例私有键 `inspections/manual-reasoning-effort`，独立于旧版严格读取的四项手动偏好。回退后旧版会忽略新档位，回退前请暂停采用显式强度的计划并记下设置。

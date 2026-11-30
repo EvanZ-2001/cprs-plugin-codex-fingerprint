@@ -1,5 +1,5 @@
 //! 每账号最近二十次检测记录与版本校验持久化
-use crate::{detector::Attribution, host};
+use crate::{detector::Attribution, host, model::ReasoningEffort};
 use base64::Engine;
 use gateway_plugin_sdk::{
     ErrorCode, PluginFault,
@@ -47,6 +47,8 @@ pub struct Sample {
 pub struct Record {
     pub id: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
     pub time: String,
     pub status: String,
     pub error: Option<String>,

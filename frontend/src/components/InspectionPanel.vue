@@ -3,12 +3,13 @@ import type { InspectionPlan, InspectionSnapshot, PlanForm, Snapshot } from '../
 import { ZButton, ZCard, ZCheckbox, ZDialog, ZSelect } from '@codex-proxy/ui'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
-import { percent } from '../presenter'
+import { effortLabel, percent } from '../presenter'
+import EffortSelect from './EffortSelect.vue'
 
 const props = defineProps<{ snapshot: Snapshot }>()
 const emit = defineEmits<{ detail: [account: string, record: string] }>()
 const state = ref<InspectionSnapshot>({ plans: [], keyScopes: {}, rounds: [], version: null, telegram: { enabled: false, configured: false, proxyMode: 'direct', error: null } })
-const defaults = (): PlanForm => ({ id: null, name: '', clientKeyId: '', model: '', intervalHours: 6, concurrency: 1, notify: true })
+const defaults = (): PlanForm => ({ id: null, name: '', clientKeyId: '', model: '', reasoningEffort: null, intervalHours: 6, concurrency: 1, notify: true })
 const form = ref<PlanForm>(defaults())
 const editing = ref(false)
 const busy = ref(false)
@@ -84,7 +85,7 @@ watch(() => form.value.clientKeyId, async (key) => {
   }
 })
 function edit(plan?: InspectionPlan) {
-  form.value = plan ? { id: plan.id, name: plan.name, clientKeyId: plan.clientKeyId, model: plan.model, intervalHours: plan.intervalHours, concurrency: plan.concurrency, notify: plan.notify } : defaults()
+  form.value = plan ? { id: plan.id, name: plan.name, clientKeyId: plan.clientKeyId, model: plan.model, reasoningEffort: plan.reasoningEffort ?? null, intervalHours: plan.intervalHours, concurrency: plan.concurrency, notify: plan.notify } : defaults()
   editing.value = true
   error.value = ''
 }
@@ -150,6 +151,11 @@ onBeforeUnmount(() => {
               请求模型
             </p><ZSelect v-model="form.model" :options="models.map(m => ({ value: m, label: m }))" :disabled="modelLoading" aria-label="巡检模型" />
           </div>
+          <div>
+            <p class="mb-2 text-z-sm">
+              思考强度
+            </p><EffortSelect v-model="form.reasoningEffort" aria-label="巡检思考强度" />
+          </div>
           <label for="inspection-interval" class="space-y-2 text-z-sm"><span>间隔（小时）</span><input id="inspection-interval" v-model.number="form.intervalHours" type="number" min="1" max="720" class="inspection-input"></label>
           <div>
             <p class="mb-2 text-z-sm">
@@ -162,7 +168,7 @@ onBeforeUnmount(() => {
           当前分组：{{ groupNames(groups) }} · 目录内 {{ targetCount }} 个启用账号，实际执行以 Key 权限为准。
         </p>
         <p v-if="form.id" class="text-z-xs text-z-text-tertiary">
-          保存后，已启用计划从当前时间重新计算间隔；修改 Key 或模型会重置恢复判定基线。
+          只改思考强度时按原定时间执行，其他编辑会重新计算间隔。更换 Key、模型或强度后，从下一轮重新比较恢复状态。
         </p>
         <div class="flex gap-2">
           <ZButton type="primary" :disabled="busy || modelLoading || !form.name.trim() || !form.model || !groups.length" @click="save">
@@ -181,7 +187,7 @@ onBeforeUnmount(() => {
             <h3 class="font-semibold">
               {{ p.name }} · {{ p.enabled ? '已启用' : '已暂停' }}
             </h3><p class="mt-1 text-z-sm text-z-text-secondary">
-              {{ snapshot.keys.find(k => k.id === p.clientKeyId)?.name || 'Key已不存在' }} · {{ p.model }} · 每 {{ p.intervalHours }} 小时 · {{ p.notify ? '通知开启' : '通知关闭' }}
+              {{ snapshot.keys.find(k => k.id === p.clientKeyId)?.name || 'Key已不存在' }} · {{ p.model }} · 请求思考强度 {{ effortLabel(p.reasoningEffort) }} · 每 {{ p.intervalHours }} 小时 · {{ p.notify ? '通知开启' : '通知关闭' }}
             </p><p class="mt-1 text-z-xs">
               当前分组：{{ groupNames(state.keyScopes[p.clientKeyId]?.groupIds || []) }} · 下次执行：{{ p.enabled ? format(p.nextAt) : '暂停中' }}{{ p.activeRound ? ' · 本轮执行中' : '' }}
             </p>
@@ -248,7 +254,7 @@ onBeforeUnmount(() => {
             <p class="font-semibold">
               {{ r.planName }} · {{ labels[r.status] || r.status }}<span v-if="r.referenceCovered === false"> · 参考库未覆盖</span>
             </p><p class="mt-1 text-z-xs text-z-text-secondary">
-              {{ format(r.startedAt) }} · {{ r.trigger === 'scheduled' ? '定时' : '立即巡检' }} · {{ r.entries.length }} 个账号 · 通知{{ labels[r.notification.status] || '未发送' }}
+              {{ format(r.startedAt) }} · {{ r.trigger === 'scheduled' ? '定时' : '立即巡检' }} · 请求思考强度 {{ effortLabel(r.reasoningEffort) }} · {{ r.entries.length }} 个账号 · 通知{{ labels[r.notification.status] || '未发送' }}
             </p>
           </div><ZButton size="small" :aria-expanded="expanded === r.id" @click="expanded = expanded === r.id ? '' : r.id">
             {{ expanded === r.id ? '收起' : '展开结果' }}

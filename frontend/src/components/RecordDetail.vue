@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Record } from '../api/types'
 import { ZDialog } from '@codex-proxy/ui'
-import { outcome, percent, timestamp, tokens } from '../presenter'
+import { effortLabel, outcome, percent, timestamp, tokens } from '../presenter'
 
 defineProps<{ record: Record | null, aliases: { [key: string]: string } }>()
 const open = defineModel<boolean>({ default: false })
@@ -11,7 +11,7 @@ const open = defineModel<boolean>({ default: false })
   <ZDialog v-model="open" title="检测详情" width="56rem">
     <div v-if="record" class="flex flex-col gap-5">
       <p class="text-z-sm text-z-text-secondary">
-        {{ record.model }} · {{ timestamp(record.time) }} · {{ (record.duration_ms / 1000).toFixed(1) }} 秒 · 并发 {{ record.concurrency }}
+        {{ record.model }} · 请求思考强度 {{ effortLabel(record.reasoning_effort) }} · {{ timestamp(record.time) }} · {{ (record.duration_ms / 1000).toFixed(1) }} 秒 · 并发 {{ record.concurrency }}
       </p>
       <div class="rounded-z bg-z-fill-quaternary p-4">
         <p class="text-z-xl font-semibold">

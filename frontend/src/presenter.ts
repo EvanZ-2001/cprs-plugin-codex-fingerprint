@@ -1,4 +1,14 @@
-import type { Record, SnapshotRecord } from './api/types'
+import type { ReasoningEffort, Record, SnapshotRecord } from './api/types'
+
+const efforts: { value: ReasoningEffort, label: string }[] = [
+  { value: 'low', label: '低（low）' },
+  { value: 'medium', label: '中（medium）' },
+  { value: 'high', label: '高（high）' },
+  { value: 'xhigh', label: '很高（xhigh）' },
+  { value: 'max', label: '最高（max）' },
+]
+export const effortOptions = [{ value: '', label: '跟随模型默认' }, ...efforts]
+export const effortLabel = (value?: ReasoningEffort | null) => efforts.find(option => option.value === value)?.label ?? '未指定'
 
 export const percent = (n: number | null | undefined) => n == null ? '—' : `${(n * 100).toFixed(1)}%`
 

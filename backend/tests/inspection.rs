@@ -1,7 +1,7 @@
 //! 调度边界、结果语义和通知状态机。
 use cprs_plugin_codex_fingerprint::{
     inspection::{advance, classify},
-    storage::Record,
+    storage::{Assessment, GrayReason, Record, Verdict},
     telegram::{Config, Delivery, Notification, build_client},
 };
 use serde_json::json;
@@ -28,6 +28,77 @@ fn partial_invalid_and_legacy_records_do_not_become_mismatch() {
     r.status = "failed".into();
     assert_eq!(classify(&r), "failed");
 }
+#[test]
+fn calibrated_probability_applies_to_one_candidate_before_model_comparison() {
+    for (request, candidate, probability, verdict) in [
+        ("gpt-6.2-sol", "gpt-6.2-sol", 0.84999, Verdict::Gray),
+        ("gpt-6.2-sol", "gpt-6.2-sol", 0.85, Verdict::Consistent),
+        (
+            "gpt-6-astra",
+            "openai/GPT-6.1-SOL",
+            0.85001,
+            Verdict::Consistent,
+        ),
+        ("gpt-5.6-luna", "gpt-5.6-luna", 0.85, Verdict::Consistent),
+        ("gpt-6-luna", "gpt-6-luna", 0.85, Verdict::Consistent),
+        ("gpt-5.6-luna", "gpt-6-luna", 0.85, Verdict::Degraded),
+        ("gpt-6-luna", "gpt-5.6-luna", 0.85, Verdict::Degraded),
+        ("gpt-6.2-sol", "gpt-6-luna", 0.85, Verdict::Degraded),
+        ("gpt-6-luna", "gpt-6.2-sol", 0.85, Verdict::Routed),
+        ("outside-the-bank", "gpt-6.2-sol", 0.85, Verdict::Routed),
+        ("gpt-6.2-sol", "gpt-6-luna", 0.46, Verdict::Gray),
+    ] {
+        let result = Assessment::from_candidate(request, candidate, Some(probability)).unwrap();
+        assert_eq!(result.verdict, verdict);
+        if verdict == Verdict::Gray {
+            assert_eq!(result.reason, Some(GrayReason::BelowThreshold));
+            assert!(result.model.is_none());
+        } else {
+            assert!(result.reason.is_none());
+            assert!(result.model.is_some());
+        }
+    }
+    for unavailable in [
+        None,
+        Some(f64::NAN),
+        Some(f64::INFINITY),
+        Some(-0.1),
+        Some(1.01),
+    ] {
+        assert!(Assessment::from_candidate("a", "b", unavailable).is_none());
+    }
+}
+
+#[test]
+fn not_model_is_gray_for_one_two_or_three_valid_answers_and_never_for_cancelled_jobs() {
+    let mut r: Record = serde_json::from_value(json!({
+        "id":"r","model":"gpt-6-luna","rule_version":1,"time":"","status":"partial",
+        "error":null,"duration_ms":0,"concurrency":1,"detector_revision":"test","samples":[],
+        "usage":{},"attribution":{"decision":"not_model","prediction":"","prediction_name":"",
+        "family_prediction_name":"","probability":null,"used_outputs":1,
+        "sequence":{"autocorrelation":0,"small_step_share":0,"model_like":false},
+        "results":[],"diagnostics":[]}
+    }))
+    .unwrap();
+    for n in 1..=3 {
+        r.attribution.as_mut().unwrap().used_outputs = n;
+        r.status = if n == 3 { "completed" } else { "partial" }.into();
+        r.assessment = Assessment::from_record(&r);
+        assert_eq!(classify(&r), "gray");
+        let a = r.assessment.as_ref().unwrap();
+        assert_eq!(a.reason, Some(GrayReason::NotModel));
+        assert!(a.model.is_none());
+    }
+    r.status = "cancelled".into();
+    assert!(Assessment::from_record(&r).is_none());
+    assert_eq!(classify(&r), "cancelled");
+    r.status = "partial".into();
+    r.attribution.as_mut().unwrap().decision = "partial".into();
+    r.attribution.as_mut().unwrap().used_outputs = 2;
+    r.assessment = Assessment::from_record(&r);
+    assert_eq!(classify(&r), "inconclusive");
+}
+
 #[test]
 fn notification_retries_are_bounded_and_uncertain_delivery_is_not_replayed() {
     let mut n = Notification::pending("summary".into());

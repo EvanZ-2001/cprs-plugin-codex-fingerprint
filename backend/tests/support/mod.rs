@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
-use cprs_plugin_codex_fingerprint::{PLUGIN_ID, manifest, plugin};
+use cprs_plugin_codex_fingerprint::{PLUGIN_ID, manifest, plugin_with_configuration};
 use gateway_plugin_sdk::{
     CallContext, Frame, Handshake, Message, PROTOCOL_VERSION, PluginFault, ResolvedCallBudgets,
     Stage,
@@ -30,13 +30,21 @@ pub struct Peer {
 
 impl Peer {
     pub async fn start() -> Self {
+        Self::configured(json!({})).await
+    }
+
+    pub async fn configured(configuration: Value) -> Self {
+        let plugin_configuration = configuration.clone();
         let (host, transport) = tokio::io::duplex(PIPE_BUFFER_BYTES * 2);
         let (reader, writer) = tokio::io::split(transport);
         let task = tokio::spawn(async move {
             let session = PluginSession::accept(reader, writer, SessionConfig::default())
                 .await
                 .unwrap();
-            session.run(plugin().unwrap()).await.unwrap();
+            session
+                .run(plugin_with_configuration(plugin_configuration).unwrap())
+                .await
+                .unwrap();
         });
         let (reader, writer) = tokio::io::split(host);
         let mut peer = Self {
@@ -57,7 +65,7 @@ impl Peer {
                 instance_id: "test-instance".to_owned(),
                 generation: 1,
                 incarnation: "test-session".to_owned(),
-                configuration: json!({}),
+                configuration,
                 contributes: manifest.contributes,
             },
         }))

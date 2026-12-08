@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import type { Record } from '../api/types'
 import { ZDialog } from '@codex-proxy/ui'
-import { effortLabel, outcome, percent, timestamp, tokens } from '../presenter'
+import { effortLabel, probabilityPercent, recordDescription, timestamp, tokens } from '../presenter'
+import VerdictLabel from './VerdictLabel.vue'
 
-defineProps<{ record: Record | null, aliases: { [key: string]: string } }>()
+defineProps<{ record: Record | null }>()
 const open = defineModel<boolean>({ default: false })
 </script>
 
@@ -15,13 +16,13 @@ const open = defineModel<boolean>({ default: false })
       </p>
       <div class="rounded-z bg-z-fill-quaternary p-4">
         <p class="text-z-xl font-semibold">
-          {{ outcome(record, aliases).label }} <span v-if="record.reference_covered !== false" class="ml-2 font-mono">{{ percent(record.attribution?.probability) }}</span>
+          <VerdictLabel :verdict="record.verdict" :legacy="!record.rule_version" />
         </p>
-        <p class="mt-1 text-z-sm text-z-text-secondary">
-          {{ outcome(record, aliases).detail }}
+        <p v-if="recordDescription(record)" class="mt-1 break-all text-z-sm text-z-text-secondary">
+          {{ recordDescription(record) }}
         </p>
-        <p v-if="record.attribution" class="mt-2 text-z-sm">
-          模型家族 {{ record.attribution.family_prediction_name || '—' }} · 有效回答 {{ record.attribution.used_outputs }} / 3
+        <p v-if="record.attribution?.used_outputs === 3 && record.attribution.decision !== 'not_model'" class="mt-2 text-z-sm">
+          有效回答 3/3<span v-if="record.attribution.family_prediction_name"> · 首选候选家族 {{ record.attribution.family_prediction_name }}</span>
         </p>
       </div>
       <p v-if="record.error" class="text-z-error" role="alert">
@@ -35,17 +36,17 @@ const open = defineModel<boolean>({ default: false })
           候选模型排行
         </h3>
         <p v-if="record.attribution.probability == null" class="mb-3 text-z-sm text-z-text-secondary">
-          有效回答不足三条，不计算归因概率
+          当前只有候选排名，未计算归因概率
         </p>
         <ol class="max-h-72 overflow-y-auto space-y-2">
-          <li v-for="(candidate, i) in record.attribution.results" :key="candidate.model" class="grid grid-cols-[1.5rem_minmax(0,1fr)_4rem] items-center gap-3 text-z-sm">
+          <li v-for="(candidate, i) in record.attribution.results" :key="candidate.model" class="grid grid-cols-[1.5rem_minmax(0,1fr)_6rem] items-center gap-3 text-z-sm">
             <span class="text-z-text-tertiary">{{ i + 1 }}</span>
             <div class="min-w-0">
               <span class="break-all font-mono">{{ candidate.display_name }}</span><div class="mt-1 h-1 rounded-full bg-z-fill-quaternary">
                 <div class="h-1 rounded-full bg-z-primary" :style="{ width: `${(candidate.probability || 0) * 100}%` }" />
               </div>
             </div>
-            <span class="text-right font-mono">{{ percent(candidate.probability) }}</span>
+            <span class="text-right font-mono">{{ probabilityPercent(candidate.probability) }}</span>
           </li>
         </ol>
       </section>
@@ -55,7 +56,7 @@ const open = defineModel<boolean>({ default: false })
         </h3>
         <details v-for="(sample, i) in record.samples" :key="i" class="mb-2 rounded-z bg-z-fill-quaternary p-3">
           <summary class="cursor-pointer text-z-sm">
-            挑战 {{ i + 1 }} · {{ sample.parsed_numbers }} / {{ sample.expected_count }} 个数字 · {{ sample.attempts }} 次请求 · {{ sample.accepted ? '有效' : '未计入' }}
+            挑战 {{ i + 1 }} · {{ sample.parsed_numbers }} / {{ sample.expected_count }} 个数字<span v-if="sample.accepted && sample.parsed_numbers > sample.expected_count">（取前 {{ sample.expected_count }} 个评分）</span> · {{ sample.attempts }} 次请求 · {{ sample.accepted ? '有效' : '未计入' }}
           </summary>
           <div v-if="sample.instructions" class="mt-3">
             <p class="text-z-sm text-z-text-secondary">

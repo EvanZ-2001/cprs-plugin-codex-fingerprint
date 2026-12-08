@@ -55,6 +55,16 @@ PLUGIN_CLI="$PWD/.tools/bin/cpr-plugin" bash scripts/package
 
 升级检测库时同时更新算法、模型列表、挑战、校准与固定金样，并在历史中记录新检测器哈希。不能只添加模型名称或把另一项目的模型库套进现有算法。
 
+## v0.5.0 离线库、判定和通知
+
+82 模型库固定于 `aa45af3b51486be84e43c47a9c1dda806a1caf36`，校准绑定、金样数值及候选顺序与固定提交一起核验。评分先按每题要求截取数字，记录实际解析数。旧 64、75 模型覆盖信息按记录中的检测器摘要解释。
+
+`GET api/snapshot` 和 `POST api/record` 都返回顶层 `verdict`。新记录带 `rule_version`，旧记录缺省。灰测结果的 `assessment.reason` 为 `below_threshold` 或 `not_model`。原始归因仍保留在 `attribution`。巡检轮次使用 `ruleVersion`，条目保存实际判定、认定模型、原因、概率及有效份数。页面使用后端判定，不从候选排名重新推断结论。
+
+前端对最新 20 条记录计算通过率。新版 `consistent` 和 `gray` 同时计入分子与分母，`degraded` 和 `routed` 仅计入分母。旧版 `consistent` 和 `mismatch` 按当时的通过和未通过计入。其他状态不参与计算。
+
+`POST api/telegram/test` 只读检查 Bot 及目标聊天。轮次的 `canRetry` 控制手动重试入口。重试的正文沿用与发送相同的资格筛选。通知包括降智、路由、中断和恢复一致，灰测只写历史。
+
 ## v0.3.1 参考库与历史兼容
 
 参考库固定于 `70159b7536a2ceb55c478c8c9472da81d3627e59`。从同一提交的 unified_bank.json 提取 built_at 及按顺序排列的 id、display_name、family、family_name、response_count；一并使用其 shared_detector.bin 与匹配的校准。历史 64 模型标识与旧二进制摘要绑定。

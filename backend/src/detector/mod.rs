@@ -80,6 +80,7 @@ static DETECTOR: LazyLock<Detector> = LazyLock::new(|| {
         header["source_reference_sha256"]
     );
     let counts = data.vec(&header["response_counts"]).expect("样本计数损坏");
+    assert_eq!(counts.len(), entries.len());
     assert!(
         entries
             .iter()
@@ -95,11 +96,13 @@ static DETECTOR: LazyLock<Detector> = LazyLock::new(|| {
     }
 });
 
-const LEGACY_REVISION: &str =
-    "sha256:9ac93e5e580f5bac887f97a20bfae15d0a3ad08c6372e4b3552fce6708078a80";
-static LEGACY_IDS: LazyLock<Vec<String>> = LazyLock::new(|| {
-    serde_json::from_slice(include_bytes!("../../data/model-ids-64.json"))
-        .expect("旧版模型列表损坏")
+const REVISION_64: &str = "sha256:9ac93e5e580f5bac887f97a20bfae15d0a3ad08c6372e4b3552fce6708078a80";
+const REVISION_75: &str = "sha256:a55d4bb275b09b630d9deeeac5a119077869a40dc65132ffff0ab87e58b7c9e9";
+static IDS_64: LazyLock<Vec<String>> = LazyLock::new(|| {
+    serde_json::from_slice(include_bytes!("../../data/model-ids-64.json")).expect("64 模型列表损坏")
+});
+static IDS_75: LazyLock<Vec<String>> = LazyLock::new(|| {
+    serde_json::from_slice(include_bytes!("../../data/model-ids-75.json")).expect("75 模型列表损坏")
 });
 
 static REVISION: LazyLock<String> = LazyLock::new(|| {
@@ -123,7 +126,8 @@ pub fn covers(model: &str) -> bool {
 
 pub fn coverage_at(revision_id: &str, model: &str) -> Option<bool> {
     match revision_id {
-        LEGACY_REVISION => Some(LEGACY_IDS.contains(&model_id(model))),
+        REVISION_64 => Some(IDS_64.contains(&model_id(model))),
+        REVISION_75 => Some(IDS_75.contains(&model_id(model))),
         id if id == revision() => Some(covers(model)),
         _ => None,
     }
@@ -147,25 +151,15 @@ pub fn equivalent(left: &str, right: &str) -> bool {
     !left.trim().is_empty() && !right.trim().is_empty() && model_id(left) == model_id(right)
 }
 
-pub fn validate_text(answer: &str, expected: u64) -> Result<(String, usize), &'static str> {
+pub fn validate_text(answer: &str, expected: u64) -> Result<usize, &'static str> {
     if answer.len() > 64000 {
         return Err("回答过长");
     }
-    let mut numbers = parse_numbers(answer);
-    let text = if numbers.len() as u64 > expected {
-        numbers.truncate(expected as usize);
-        numbers
-            .iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(", ")
-    } else {
-        answer.to_owned()
-    };
-    if (numbers.len() as u64) < minimum_numbers(expected) {
+    let parsed = parse_numbers(answer).len();
+    if (parsed as u64) < minimum_numbers(expected) {
         return Err("有效数字不足");
     }
-    Ok((text, numbers.len()))
+    Ok(parsed)
 }
 
 pub fn analyze(outputs: &[Output]) -> Result<Attribution, &'static str> {
@@ -174,7 +168,7 @@ pub fn analyze(outputs: &[Output]) -> Result<Attribution, &'static str> {
         .iter()
         .enumerate()
         .map(|(index, o)| {
-            let numbers = parse_numbers(&o.text);
+            let mut numbers = parse_numbers(&o.text);
             let minimum = minimum_numbers(o.expected_count);
             let valid = numbers.len() as u64 >= minimum;
             let diagnostic = Diagnostic {
@@ -184,6 +178,10 @@ pub fn analyze(outputs: &[Output]) -> Result<Attribution, &'static str> {
                 accepted: valid,
             };
             if valid {
+                // 金样诊断记录原长度，排名与建库时一样，只使用题目要求的前缀。
+                if o.expected_count > 0 {
+                    numbers.truncate(o.expected_count as usize);
+                }
                 accepted.push(numbers);
             }
             diagnostic

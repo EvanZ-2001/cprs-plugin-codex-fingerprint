@@ -16,6 +16,8 @@ fn retains_twenty_newest_and_updates_without_duplicating() {
                 duration_ms: 0,
                 concurrency: 3,
                 detector_revision: String::new(),
+                rule_version: None,
+                assessment: None,
                 reference_covered: None,
                 samples: Vec::new(),
                 attribution: None,

@@ -1,4 +1,4 @@
-import type { ReasoningEffort, Record, SnapshotRecord } from './api/types'
+import type { InspectionEntry, ReasoningEffort, Record } from './api/types'
 
 const efforts: { value: ReasoningEffort, label: string }[] = [
   { value: 'low', label: '低（low）' },
@@ -12,29 +12,16 @@ export const effortLabel = (value?: ReasoningEffort | null) => efforts.find(opti
 
 export const percent = (n: number | null | undefined) => n == null ? '—' : `${(n * 100).toFixed(1)}%`
 
-export function outcome(record: Record | undefined, aliases: { [key: string]: string }) {
-  if (!record)
-    return { label: '等待检测', detail: '尚无检测记录', tone: 'neutral' }
-  const uncovered = record.reference_covered === false
-  const explain = (detail: string) => [detail, uncovered && '参考库未覆盖'].filter(Boolean).join(' · ')
-  const states: { [key: string]: string } = { queued: '等待执行', running: '检测中', failed: '检测失败', cancelled: '已停止', skipped: '已跳过' }
-  if (states[record.status])
-    return { label: states[record.status], detail: explain(record.error || ''), tone: record.status === 'failed' ? 'error' : 'neutral' }
-  const a = record.attribution
-  if (!a)
-    return { label: '无有效结果', detail: explain(record.error || ''), tone: 'neutral' }
-  if (a.decision === 'not_model')
-    return { label: '不像语言模型回答', detail: explain('数字变化方式异常，未生成排名'), tone: 'warning' }
-  if (uncovered) {
-    const probability = a.probability == null ? '部分结果' : `库内概率 ${percent(a.probability)}`
-    return { label: '参考库未覆盖', detail: `请求 ${record.model} · 最接近候选 ${a.prediction_name} · ${probability}`, tone: 'warning' }
+/** 门槛附近增加小数位，避免把门槛以下的结果显示为已达 85%。 */
+export function probabilityPercent(value: number | null | undefined) {
+  if (value == null || !Number.isFinite(value))
+    return '—'
+  const percentValue = value * 100
+  if (value !== 0.85 && percentValue.toFixed(1) === '85.0') {
+    const precise = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 5 }).format(percentValue)
+    return precise === '85' ? (value < 0.85 ? '<85%' : '>85%') : `${precise}%`
   }
-  const normalize = (name: string) => {
-    const id = name.trim().toLowerCase().split('/').at(-1) || ''
-    return aliases[id] || id
-  }
-  const same = normalize(record.model) === normalize(a.prediction)
-  return { label: a.prediction_name, detail: `${same ? '与测试模型一致' : '与测试模型不一致'}${record.status === 'partial' ? ' · 部分结果' : ''}`, tone: same ? 'success' : 'warning' }
+  return percent(value)
 }
 
 export function timestamp(s: string) {
@@ -42,27 +29,69 @@ export function timestamp(s: string) {
   return Number.isFinite(date.getTime()) ? date.toLocaleString('zh-CN', { hour12: false }) : '时间未知'
 }
 
-const verdictLabels = {
-  consistent: '符合预期',
-  mismatch: '不符合预期',
+const verdictLabels: { [key: string]: string } = {
+  consistent: '指纹一致',
+  degraded: '降智',
+  routed: '路由',
+  gray: '灰测新模型',
+  mismatch: '指纹不一致',
   queued: '等待执行',
   running: '正在检测',
   cancelled: '已停止',
   failed: '检测失败',
   interrupted: '检测中断',
   inconclusive: '无法判定',
+  skipped: '已跳过',
+  disabled: '账号停用',
+  busy: '账号正在检测',
 }
 
-export function recentResults(records: SnapshotRecord[]) {
+export const verdictLabel = (verdict: string) => verdictLabels[verdict] || verdict
+
+function resultDescription(verdict: string, reason: string | undefined, model: string | null | undefined, probability: number | null | undefined, used: number | undefined) {
+  const parts: string[] = []
+  if (reason === 'not_model') {
+    parts.push('不像语言模型回答')
+  }
+  else if (verdict === 'gray' || reason === 'below_threshold') {
+    parts.push('不符合参考库中已有模型')
+    if (model)
+      parts.push(`最接近候选 ${model}`)
+  }
+  else if (['consistent', 'degraded', 'routed', 'mismatch'].includes(verdict) && model) {
+    parts.push(verdict === 'routed' ? `路由到 ${model}` : model)
+  }
+  else if (verdict === 'inconclusive' && used === 3 && probability == null) {
+    parts.push('缺少可用校准概率')
+  }
+
+  if (parts.length && probability != null && reason !== 'not_model')
+    parts.push(probabilityPercent(probability))
+  if (used != null && (verdict === 'inconclusive' || reason === 'not_model'))
+    parts.push(`有效回答 ${used}/3`)
+  return parts.join(' · ')
+}
+
+export function recordDescription(record: Record) {
+  const a = record.attribution
+  const reason = record.assessment?.reason ?? (a?.decision === 'not_model' && record.verdict === 'inconclusive' ? 'not_model' : undefined)
+  const description = resultDescription(record.verdict, reason, a?.prediction_name || record.assessment?.model, a?.probability, a?.used_outputs)
+  return [description, record.reference_covered === false && '参考库未收录请求模型'].filter(Boolean).join(' · ')
+}
+
+export function entryDescription(entry: InspectionEntry) {
+  const description = resultDescription(entry.status, entry.reason, entry.prediction || entry.identifiedModel, entry.probability, entry.usedOutputs)
+  return [description, entry.error].filter(Boolean).join(' · ')
+}
+
+export function recentResults(records: Record[]) {
   const cells = records.slice(-20).map((record) => {
     const time = timestamp(record.time)
-    const label = [time, record.inspection ? '巡检' : '手动', record.model, verdictLabels[record.verdict]]
-    if (record.reference_covered === false)
-      label.push('参考库未覆盖')
-    return { id: record.id, verdict: record.verdict, title: label.join(' · '), time }
+    const label = [time, record.inspection ? '巡检' : '手动', record.model, verdictLabel(record.verdict), !record.rule_version && '旧规则', recordDescription(record)]
+    return { id: record.id, verdict: record.verdict, title: label.filter(Boolean).join(' · '), time }
   })
-  const passed = cells.filter(c => c.verdict === 'consistent').length
-  const evaluated = passed + cells.filter(c => c.verdict === 'mismatch').length
+  const passed = cells.filter(c => c.verdict === 'consistent' || c.verdict === 'gray').length
+  const evaluated = passed + cells.filter(c => ['degraded', 'routed', 'mismatch'].includes(c.verdict)).length
   return { cells, padding: 20 - cells.length, passed, evaluated, rate: percent(evaluated ? passed / evaluated : null), latest: cells.at(-1)?.time ?? '尚无检测' }
 }
 

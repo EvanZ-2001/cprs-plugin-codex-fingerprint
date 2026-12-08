@@ -1,5 +1,9 @@
 //! 每账号最近二十次检测记录与版本校验持久化
-use crate::{detector::Attribution, host, model::ReasoningEffort};
+use crate::{
+    detector::{self, Attribution},
+    host,
+    model::ReasoningEffort,
+};
 use base64::Engine;
 use gateway_plugin_sdk::{
     ErrorCode, PluginFault,
@@ -43,6 +47,96 @@ pub struct Sample {
     pub usage: Usage,
 }
 
+pub const RULE_VERSION: u8 = 1;
+const MODEL_CONFIDENCE: f64 = 0.85;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Consistent,
+    Degraded,
+    Routed,
+    Gray,
+}
+
+impl Verdict {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Consistent => "consistent",
+            Self::Degraded => "degraded",
+            Self::Routed => "routed",
+            Self::Gray => "gray",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GrayReason {
+    NotModel,
+    BelowThreshold,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Assessment {
+    pub verdict: Verdict,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<GrayReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+impl Assessment {
+    fn gray(reason: GrayReason) -> Self {
+        Self {
+            verdict: Verdict::Gray,
+            reason: Some(reason),
+            model: None,
+        }
+    }
+
+    pub fn from_candidate(
+        request: &str,
+        candidate: &str,
+        probability: Option<f64>,
+    ) -> Option<Self> {
+        let probability = probability.filter(|p| (0.0..=1.0).contains(p))?;
+        if candidate.trim().is_empty() {
+            return None;
+        }
+        if probability < MODEL_CONFIDENCE {
+            return Some(Self::gray(GrayReason::BelowThreshold));
+        }
+        let id = detector::model_id(candidate);
+        let verdict = if detector::equivalent(request, candidate) {
+            Verdict::Consistent
+        } else if matches!(id.as_str(), "gpt-5.6-luna" | "gpt-6-luna") {
+            Verdict::Degraded
+        } else {
+            Verdict::Routed
+        };
+        Some(Self {
+            verdict,
+            reason: None,
+            model: Some(id),
+        })
+    }
+
+    pub fn from_record(record: &Record) -> Option<Self> {
+        if !matches!(record.status.as_str(), "completed" | "partial") {
+            return None;
+        }
+        let a = record.attribution.as_ref()?;
+        if a.decision == "not_model" && (1..=3).contains(&a.used_outputs) {
+            return Some(Self::gray(GrayReason::NotModel));
+        }
+        if record.status != "completed" || a.used_outputs != 3 {
+            return None;
+        }
+        Self::from_candidate(&record.model, &a.prediction, a.probability)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Record {
     pub id: String,
@@ -55,6 +149,10 @@ pub struct Record {
     pub duration_ms: u64,
     pub concurrency: usize,
     pub detector_revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_version: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assessment: Option<Assessment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_covered: Option<bool>,
     pub samples: Vec<Sample>,
@@ -147,6 +245,17 @@ pub async fn json_delete(host: &HostClient, namespace: &str, key: &str) -> Resul
 }
 
 impl Record {
+    // 旧包写回某账号的索引时会省略新增字段，82 模型库的摘要可恢复这代规则。
+    fn repair_rule_metadata(&mut self) {
+        if self.rule_version.is_none()
+            && self.detector_revision
+                == "sha256:46b98a0851359027e78ae621a21568a718e98ba5475140712630c48d85880b22"
+        {
+            self.rule_version = Some(RULE_VERSION);
+            self.assessment = Assessment::from_record(self);
+        }
+    }
+
     pub fn with_reference_coverage(mut self) -> Self {
         if self.reference_covered.is_none() {
             self.reference_covered =
@@ -194,10 +303,14 @@ pub async fn load(host: &HostClient, account: &str) -> Result<(History, Option<u
     )
     .await?;
     match result.record {
-        Some(r) => Ok((
-            serde_json::from_value(r.value).map_err(|_| host::invalid())?,
-            Some(r.version),
-        )),
+        Some(r) => {
+            let mut history: History =
+                serde_json::from_value(r.value).map_err(|_| host::invalid())?;
+            for record in &mut history.records {
+                record.repair_rule_metadata();
+            }
+            Ok((history, Some(r.version)))
+        }
         None => Ok((History::default(), None)),
     }
 }
@@ -331,5 +444,7 @@ pub async fn detail(host: &HostClient, account: &str, id: &str) -> Result<Record
     if bytes.len() > 1048576 {
         return Err(host::invalid());
     }
-    serde_json::from_slice(&bytes).map_err(|_| host::invalid())
+    let mut record: Record = serde_json::from_slice(&bytes).map_err(|_| host::invalid())?;
+    record.repair_rule_metadata();
+    Ok(record)
 }

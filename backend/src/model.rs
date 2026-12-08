@@ -100,13 +100,9 @@ pub async fn collect(
         }
         sample.usage.add(&usage);
         sample.text = text;
-        sample.parsed_numbers = detector::parse_numbers(&sample.text)
-            .len()
-            .min(sample.expected_count as usize);
         let retry = match result {
             Ok(()) => match detector::validate_text(&sample.text, sample.expected_count) {
-                Ok((text, parsed)) => {
-                    sample.text = text;
+                Ok(parsed) => {
                     sample.parsed_numbers = parsed;
                     sample.accepted = true;
                     sample.error = None;
@@ -122,6 +118,7 @@ pub async fn collect(
                 retryable(&fault)
             }
         };
+        sample.parsed_numbers = detector::parse_numbers(&sample.text).len();
         if !retry || attempt == 3 {
             break;
         }

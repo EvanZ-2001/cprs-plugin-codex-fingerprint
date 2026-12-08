@@ -103,6 +103,8 @@ impl Jobs {
             duration_ms: 0,
             concurrency,
             detector_revision: detector::revision().into(),
+            rule_version: Some(storage::RULE_VERSION),
+            assessment: None,
             reference_covered: Some(detector::covers(&model)),
             samples: Vec::new(),
             attribution: None,
@@ -266,6 +268,7 @@ impl Jobs {
             job.record.status = "cancelled".into();
             job.record.error = Some("检测已停止".into());
         }
+        job.record.assessment = storage::Assessment::from_record(&job.record);
         job.record.duration_ms = started.elapsed().as_millis() as u64;
         let _guard = self.mutation.lock().await;
         if storage::update(host, &job.account, Some(&job.record))

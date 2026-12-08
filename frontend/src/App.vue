@@ -7,8 +7,9 @@ import AccountHistoryStrip from './components/AccountHistoryStrip.vue'
 import EffortSelect from './components/EffortSelect.vue'
 import InspectionPanel from './components/InspectionPanel.vue'
 import RecordDetail from './components/RecordDetail.vue'
+import VerdictLabel from './components/VerdictLabel.vue'
 import { useFingerprint } from './composables/useFingerprint'
-import { outcome, percent, timestamp } from './presenter'
+import { recordDescription, timestamp } from './presenter'
 
 defineProps<{ preview: boolean }>()
 const { snapshot, loading, error, notice, busy, group, key, model, reasoningEffort, concurrency, models, modelsLoading, groupMissing, keyMissing, modelMissing, modelError, saveError, saving, ready, persist, loadModels, selected, expanded, detail, detailOpen, confirmClear, clearIds, visible, available, targets, running, refresh, run, cancel, askClear, clear, showDetail, select, expand, selectAll } = useFingerprint()
@@ -148,10 +149,13 @@ const tab = ref('manual')
               <div v-if="expanded.includes(account.id)" class="mt-4 space-y-2">
                 <div v-for="record in [...account.records].reverse()" :key="record.id" class="flex flex-wrap items-center justify-between gap-3 rounded-z bg-z-bg-container p-3 text-z-sm">
                   <div>
-                    <p class="break-all font-mono">
-                      {{ record.model }} → {{ outcome(record, snapshot.aliases).label }} {{ record.reference_covered === false || record.attribution?.probability == null ? '' : percent(record.attribution.probability) }}
+                    <p class="flex flex-wrap items-baseline gap-x-2 break-all">
+                      <VerdictLabel :verdict="record.verdict" :legacy="!record.rule_version" />
+                      <span class="font-mono">{{ record.model }}</span>
+                    </p><p v-if="recordDescription(record) || record.error" class="mt-1 break-all">
+                      {{ recordDescription(record) || record.error }}
                     </p><p class="mt-1 text-z-xs text-z-text-tertiary">
-                      {{ record.inspection ? '巡检' : '手动' }} · {{ timestamp(record.time) }} · {{ (record.duration_ms / 1000).toFixed(1) }} 秒 · {{ outcome(record, snapshot.aliases).detail }}
+                      {{ record.inspection ? '巡检' : '手动' }} · {{ timestamp(record.time) }} · {{ (record.duration_ms / 1000).toFixed(1) }} 秒
                     </p>
                   </div>
                   <ZButton size="small" variant="link" :disabled="busy" @click="showDetail(account.id, record.id)">
@@ -163,10 +167,10 @@ const tab = ref('manual')
           </div>
         </ZCard>
         <p class="text-z-xs leading-relaxed text-z-text-tertiary">
-          每账号保留最近 20 次检测。归因概率仅比较参考库内候选，不能证明模型身份。gpt-6-astra 与 gpt-6.1-sol 视为同一模型。检测使用完整 Codex 上下文，每次约 1.4 万输入 Token；关闭页面后已提交任务继续运行，可重新打开停止。
+          每账号保留最近 20 次检测。单个库内候选达到 85% 时认定模型。gpt-6-astra 与 gpt-6.1-sol 视为同一模型。检测使用完整 Codex 上下文，每次约 1.4 万输入 Token；关闭页面后已提交任务继续运行，可重新打开停止。
         </p>
       </div>
-      <RecordDetail v-model="detailOpen" :record="detail" :aliases="snapshot.aliases" />
+      <RecordDetail v-model="detailOpen" :record="detail" />
       <ZDialog v-model="confirmClear" title="清空检测记录" description="此操作仅删除插件历史，不修改任何账号" width="28rem">
         <p>确定清空 {{ clearIds.length }} 个账号的检测记录？</p>
         <template #footer>

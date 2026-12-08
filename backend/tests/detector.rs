@@ -63,22 +63,74 @@ fn numeric_validation_keeps_longest_run_and_rejects_short_outputs() {
         text: "42,".repeat(165),
         expected_count: 300,
     };
-    let result = detector::analyze(&[output]).unwrap();
-    assert_eq!(result.decision, "not_model");
-    assert!(result.probability.is_none());
-    assert!(result.results.is_empty());
+    for count in 1..=3 {
+        let result = detector::analyze(&vec![output.clone(); count]).unwrap();
+        assert_eq!(result.used_outputs, count);
+        assert_eq!(result.decision, "not_model");
+        assert!(result.probability.is_none());
+        assert!(result.results.is_empty());
+    }
+}
+
+#[test]
+fn oversize_replies_keep_the_written_count_but_rank_only_requested_numbers() {
+    let cases: Vec<Value> = serde_json::from_slice(include_bytes!("detector/golden.json")).unwrap();
+    let mut inputs: Vec<Output> = serde_json::from_value(cases[0]["outputs"].clone()).unwrap();
+    let original = &mut inputs[0];
+    let numbers = detector::parse_numbers(&original.text);
+    let prefix_len = original.expected_count as usize;
+    original.text = numbers[..prefix_len]
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let prefix = detector::analyze(&inputs).unwrap();
+    inputs[0].text.push_str(&", 42".repeat(800));
+    let full = detector::analyze(&inputs).unwrap();
+    assert_eq!(
+        detector::validate_text(&inputs[0].text, inputs[0].expected_count),
+        Ok(prefix_len + 800)
+    );
+    assert_eq!(full.diagnostics[0].parsed_numbers, prefix_len + 800);
+    assert_eq!(
+        serde_json::to_value(full.sequence).unwrap(),
+        serde_json::to_value(prefix.sequence).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(full.results).unwrap(),
+        serde_json::to_value(prefix.results).unwrap()
+    );
 }
 
 #[test]
 fn coverage_uses_the_bank_that_created_the_record() {
-    let old = "sha256:9ac93e5e580f5bac887f97a20bfae15d0a3ad08c6372e4b3552fce6708078a80";
+    let bank64 = "sha256:9ac93e5e580f5bac887f97a20bfae15d0a3ad08c6372e4b3552fce6708078a80";
+    let bank75 = "sha256:a55d4bb275b09b630d9deeeac5a119077869a40dc65132ffff0ab87e58b7c9e9";
+    for name in [
+        "ergo-1.0",
+        "glm-5.4",
+        "minimax-m4",
+        "qwen4-35b-a3b",
+        "qwen4-max",
+        "step-5",
+        "swe-2.1",
+    ] {
+        assert_eq!(detector::coverage_at(bank75, name), Some(false));
+        assert_eq!(detector::coverage_at(bank64, name), Some(false));
+        assert_eq!(
+            detector::coverage_at(detector::revision(), name),
+            Some(true)
+        );
+    }
     for name in ["gpt-6.2-sol", "gpt-6.2-astra", "hy4", "gemini-4-neon"] {
-        assert_eq!(detector::coverage_at(old, name), Some(false));
+        assert_eq!(detector::coverage_at(bank64, name), Some(false));
+        assert_eq!(detector::coverage_at(bank75, name), Some(true));
         assert!(detector::covers(name));
     }
     for name in ["openai/GPT-6.1-SOL", "gpt-6-astra", "deepseek-flash"] {
         assert!(detector::covers(name));
-        assert_eq!(detector::coverage_at(old, name), Some(true));
+        assert_eq!(detector::coverage_at(bank64, name), Some(true));
+        assert_eq!(detector::coverage_at(bank75, name), Some(true));
     }
     assert!(!detector::equivalent("gpt-6.2-sol", "gpt-6.2-astra"));
     assert!(!detector::covers("unlisted-test-model"));

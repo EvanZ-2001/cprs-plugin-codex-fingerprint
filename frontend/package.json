@@ -1,7 +1,7 @@
 {
   "name": "cprs-plugin-codex-fingerprint-ui",
   "type": "module",
-  "version": "0.4.0",
+  "version": "0.5.0-rc.1",
   "private": true,
   "packageManager": "pnpm@12.6.0",
   "engines": {
@@ -11,7 +11,8 @@
     "build": "vue-tsc -b && vite build",
     "dev": "vite --host 127.0.0.1",
     "lint": "eslint .",
-    "typecheck": "vue-tsc -b --pretty false"
+    "typecheck": "vue-tsc -b --pretty false",
+    "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {
     "@codex-proxy/ui": "github:zyycn/codex-proxy-ui#v0.8.0",

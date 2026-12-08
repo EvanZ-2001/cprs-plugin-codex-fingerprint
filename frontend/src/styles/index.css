@@ -17,3 +17,31 @@ body {
 #app {
   min-height: inherit;
 }
+
+[data-verdict='consistent'] {
+  --verdict-color: var(--z-color-success, #22a05b);
+}
+
+[data-verdict='mismatch'],
+[data-verdict='degraded'] {
+  --verdict-color: var(--z-color-error, #dc3545);
+}
+
+[data-verdict='routed'] {
+  --verdict-color: #eab308;
+}
+
+[data-verdict='gray'] {
+  --verdict-color: #3b82f6;
+}
+
+.verdict-label::before {
+  content: '';
+  display: inline-block;
+  width: 0.63em;
+  height: 0.63em;
+  margin-inline-end: 0.4em;
+  border-radius: 50%;
+  background: var(--verdict-color, var(--z-color-text-tertiary));
+  vertical-align: 0.04em;
+}

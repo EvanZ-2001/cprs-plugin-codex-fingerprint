@@ -3,7 +3,7 @@ use crate::{
     api, detector, host,
     jobs::{Jobs, inspection_record_id},
     model::ReasoningEffort,
-    storage::{self, InspectionOrigin, Record},
+    storage::{self, Assessment, GrayReason, InspectionOrigin, RULE_VERSION, Record, Verdict},
     telegram::{Notification, Telegram},
 };
 use gateway_plugin_sdk::{
@@ -41,6 +41,9 @@ pub struct Plan {
     pub active_round: Option<String>,
     pub rounds: Vec<String>,
     pub outcomes: BTreeMap<String, String>,
+    // 每个值继续使用旧包认识的 consistent/mismatch，按计划记录该基线的判定版本。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome_rule_version: Option<u8>,
 }
 #[derive(Default, Serialize, Deserialize)]
 pub struct Catalog {
@@ -51,6 +54,8 @@ pub struct Catalog {
 #[serde(rename_all = "camelCase")]
 pub struct Round {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_version: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_covered: Option<bool>,
     pub plan_id: String,
@@ -78,6 +83,12 @@ pub struct Entry {
     pub probability: Option<f64>,
     pub error: Option<String>,
     pub recovered: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<GrayReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identified_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_outputs: Option<usize>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -140,6 +151,7 @@ impl Inspector {
             if p.enabled && p.next_at <= now {
                 p.next_at = advance(p.next_at, now, p.interval_hours);
             }
+            let mut evidence = BTreeMap::new();
             for id in &p.rounds {
                 let (mut r, rv): (Round, _) = storage::json_load(h, "rounds", id).await?;
                 if r.id.is_empty() {
@@ -156,10 +168,21 @@ impl Inspector {
                             e.error = r.error.clone();
                         }
                     }
-                    if p.notify {
-                        r.notification = Notification::pending(summary(&r));
-                    }
+                    r.notification = self.notification(h, p, &r).await?;
                     changed = true;
+                }
+                if r.notification.status == "pending" {
+                    match self.notification_text(h, p, &r).await? {
+                        Some(text) if text != r.notification.text => {
+                            r.notification.text = text;
+                            changed = true;
+                        }
+                        None => {
+                            r.notification = Notification::not_needed();
+                            changed = true;
+                        }
+                        _ => {}
+                    }
                 }
                 if r.notification.status == "sending" {
                     r.notification
@@ -169,6 +192,19 @@ impl Inspector {
                 if changed {
                     storage::json_put(h, "rounds", id, &r, rv).await?;
                 }
+                if p.outcome_rule_version.is_none()
+                    && r.model == p.model
+                    && r.reasoning_effort == p.reasoning_effort
+                {
+                    r.track_abnormal(&mut evidence);
+                }
+            }
+            if p.outcome_rule_version.is_none() {
+                // 只迁移有达标依据的旧 mismatch，新版基线可跨越最近 20 轮的保留上限。
+                p.outcomes.retain(|account, value| {
+                    value != "mismatch" || evidence.get(account) == Some(&true)
+                });
+                p.outcome_rule_version = Some(RULE_VERSION);
             }
             p.active_round = None;
         }
@@ -186,8 +222,12 @@ impl Inspector {
         for p in &c.plans {
             for id in p.rounds.iter().rev() {
                 let (mut r, _): (Round, _) = storage::json_load(h, "rounds", id).await?;
+                let retryable = matches!(r.notification.status.as_str(), "failed" | "unknown")
+                    && self.notification_text(h, p, &r).await?.is_some();
                 r.notification.text.clear();
-                rounds.push(r);
+                let mut item = json!(r);
+                item["canRetry"] = json!(retryable);
+                rounds.push(item);
             }
         }
         let mut scopes = BTreeMap::new();
@@ -269,6 +309,7 @@ impl Inspector {
                 active_round: None,
                 rounds: Vec::new(),
                 outcomes: BTreeMap::new(),
+                outcome_rule_version: Some(RULE_VERSION),
             });
             id
         };
@@ -335,7 +376,11 @@ impl Inspector {
                 if !["failed", "unknown"].contains(&r.notification.status.as_str()) {
                     return Err(invalid("该通知无需重试"));
                 }
-                r.notification = Notification::pending(r.notification.text.clone());
+                let text = self
+                    .notification_text(h, p, &r)
+                    .await?
+                    .ok_or_else(|| invalid("本轮没有可重试的通知或通知开关已关闭"))?;
+                r.notification = Notification::pending(text);
                 storage::json_put(h, "rounds", &id, &r, rv).await?;
             }
             "delete" => {
@@ -438,11 +483,15 @@ impl Inspector {
                 probability: None,
                 error: None,
                 recovered: false,
+                reason: None,
+                identified_model: None,
+                used_outputs: None,
             })
             .collect();
         drop(active);
         let r = Round {
             id: id.clone(),
+            rule_version: Some(RULE_VERSION),
             plan_id: p.id.clone(),
             plan_name: p.name.clone(),
             model: p.model.clone(),
@@ -534,17 +583,23 @@ impl Inspector {
                         e.status = classify(record).into();
                         e.error = record.error.clone();
                         if let Some(a) = &record.attribution {
-                            e.prediction = Some(a.prediction_name.clone());
+                            e.prediction =
+                                (!a.prediction_name.is_empty()).then(|| a.prediction_name.clone());
                             e.probability = a.probability;
+                            e.used_outputs = Some(a.used_outputs);
+                        }
+                        if let Some(result) = &record.assessment {
+                            e.reason = result.reason;
+                            e.identified_model.clone_from(&result.model);
                         }
                     } else {
                         e.status = "interrupted".into();
                         e.error = Some("记录缺失，本轮未自动重跑".into());
                     }
                     e.recovered = e.status == "consistent"
-                        && p.outcomes
-                            .get(&e.account_id)
-                            .is_some_and(|s| s == "mismatch");
+                        && p.outcomes.get(&e.account_id).is_some_and(|s| {
+                            matches!(s.as_str(), "mismatch" | "degraded" | "routed")
+                        });
                 }
                 if !pending {
                     r.status = if r.status == "stopping" {
@@ -561,15 +616,17 @@ impl Inspector {
                         .collect::<HashSet<_>>();
                     p.outcomes.retain(|id, _| current.contains(id));
                     for e in &r.entries {
-                        if ["consistent", "mismatch"].contains(&e.status.as_str()) {
-                            p.outcomes.insert(e.account_id.clone(), e.status.clone());
+                        if matches!(e.status.as_str(), "consistent" | "degraded" | "routed") {
+                            // 旧包回切后可继续识别上次明确的不一致。
+                            let outcome = if e.status == "consistent" {
+                                "consistent"
+                            } else {
+                                "mismatch"
+                            };
+                            p.outcomes.insert(e.account_id.clone(), outcome.into());
                         }
                     }
-                    if p.notify && needs_notification(&r) {
-                        r.notification = Notification::pending(summary(&r));
-                    } else {
-                        r.notification.status = "not_needed".into();
-                    }
+                    r.notification = self.notification(h, p, &r).await?;
                     p.active_round = None;
                 }
                 storage::json_put(h, "rounds", &id, &r, rv).await?;
@@ -592,7 +649,13 @@ impl Inspector {
                     && r.notification.status == "pending"
                     && r.notification.next_at <= now()
                 {
+                    let Some(text) = self.notification_text(h, p, &r).await? else {
+                        r.notification = Notification::not_needed();
+                        storage::json_put(h, "rounds", id, &r, rv).await?;
+                        continue;
+                    };
                     sends_left -= 1;
+                    r.notification.text = text;
                     r.notification.status = "sending".into();
                     r.notification.attempts += 1;
                     let rv = storage::json_put(h, "rounds", id, &r, rv).await?;
@@ -622,8 +685,10 @@ impl Inspector {
                     p.paused_reason =
                         Some("巡检无法启动：请检查Key启用状态、显式分组、权限及存储".into());
                     let id = uuid::Uuid::now_v7().to_string();
-                    let mut r = Round {
+                    let r = Round {
                         id: id.clone(),
+                        rule_version: Some(RULE_VERSION),
+                        notification: Notification::not_needed(),
                         plan_id: p.id.clone(),
                         plan_name: p.name.clone(),
                         model: p.model.clone(),
@@ -636,9 +701,6 @@ impl Inspector {
                         error: p.paused_reason.clone(),
                         ..Round::default()
                     };
-                    if p.notify {
-                        r.notification = Notification::pending(summary(&r));
-                    }
                     storage::json_put(h, "rounds", &id, &r, None).await?;
                     p.rounds.push(id);
                     continue;
@@ -653,6 +715,40 @@ impl Inspector {
         self.put(h, &c, v).await?;
         Ok(())
     }
+    async fn notification(
+        &self,
+        h: &HostClient,
+        p: &Plan,
+        r: &Round,
+    ) -> Result<Notification, PluginFault> {
+        Ok(self
+            .notification_text(h, p, r)
+            .await?
+            .map_or_else(Notification::not_needed, Notification::pending))
+    }
+
+    async fn notification_text(
+        &self,
+        h: &HostClient,
+        p: &Plan,
+        r: &Round,
+    ) -> Result<Option<String>, PluginFault> {
+        if !p.notify || !self.telegram.enabled() {
+            return Ok(None);
+        }
+        // 旧版恢复标记来自无概率门槛的判断；用可查的旧轮次确认此前的异常。
+        let mut previous = BTreeMap::new();
+        if r.rule_version.is_none() && r.entries.iter().any(|e| e.recovered) {
+            for id in p.rounds.iter().take_while(|id| **id != r.id) {
+                let (prior, _): (Round, _) = storage::json_load(h, "rounds", id).await?;
+                if prior.model == r.model && prior.reasoning_effort == r.reasoning_effort {
+                    prior.track_abnormal(&mut previous);
+                }
+            }
+        }
+        Ok(r.alert_summary(&previous))
+    }
+
     async fn prune(&self, h: &HostClient, c: &mut Catalog) -> Result<(), PluginFault> {
         for p in &mut c.plans {
             while p.rounds.len() > KEEP_ROUNDS {
@@ -688,14 +784,19 @@ pub async fn check_scope(
     Ok(ids)
 }
 pub fn classify(r: &Record) -> &'static str {
-    if r.status == "queued" || r.status == "running" {
-        return "interrupted";
+    match r.status.as_str() {
+        "queued" | "running" | "interrupted" => return "interrupted",
+        "cancelled" => return "cancelled",
+        "failed" => return "failed",
+        "skipped" => return "skipped",
+        "completed" | "partial" => {}
+        _ => return "inconclusive",
     }
-    if r.status == "cancelled" {
-        return "cancelled";
-    }
-    if r.status == "failed" {
-        return "failed";
+    if r.rule_version.is_some() {
+        return r
+            .assessment
+            .as_ref()
+            .map_or("inconclusive", |result| result.verdict.as_str());
     }
     let Some(a) = &r.attribution else {
         return "inconclusive";
@@ -736,59 +837,90 @@ fn invalid(s: &str) -> PluginFault {
 fn conflict(s: &str) -> PluginFault {
     PluginFault::new(ErrorCode::Conflict, s)
 }
-pub fn needs_notification(r: &Round) -> bool {
-    r.error.is_some()
-        || r.entries.iter().any(|e| {
-            e.recovered
-                || ["mismatch", "failed", "inconclusive", "interrupted"]
-                    .contains(&e.status.as_str())
-        })
-}
-pub fn summary(r: &Round) -> String {
-    let mut text = format!(
-        "指纹巡检 · {}\n模型：{}\n时间：{} UTC\n轮次：{}\n账号数：{}\n",
-        r.plan_name,
-        r.model,
-        chrono::DateTime::from_timestamp(r.started_at, 0)
-            .map(|d| d.format("%F %T").to_string())
-            .unwrap_or_default(),
-        r.id,
-        r.entries.len()
-    );
-    if r.reference_covered == Some(false) {
-        text.push_str("参考库未覆盖请求模型\n");
-    }
-    if let Some(error) = &r.error {
-        text.push_str(&format!("{error}\n"));
-    }
-    for e in &r.entries {
-        let label = if e.recovered {
-            "恢复一致"
+impl Round {
+    // 旧轮次仅保存展示名；仅接受可明确映射到参考库模型的字段。
+    fn scored_entry(&self, e: &Entry) -> Option<Assessment> {
+        let candidate = if self.rule_version.is_some() {
+            e.identified_model.as_deref()?
         } else {
-            match e.status.as_str() {
-                "mismatch" => "疑似指纹不一致",
-                "failed" => "检测失败",
-                "inconclusive" => "结果不足",
-                "interrupted" => "检测中断",
-                _ => continue,
+            if !matches!(e.status.as_str(), "consistent" | "mismatch") {
+                return None;
             }
+            let name = e.prediction.as_deref()?;
+            let id = if name == "gpt-6-astra/6.1-sol" {
+                "gpt-6-astra"
+            } else {
+                name
+            };
+            if id.contains('/') || !detector::covers(id) {
+                return None;
+            }
+            id
         };
-        let line = format!(
-            "• {}：{}{}\n",
-            e.name,
-            label,
-            e.prediction
-                .as_ref()
-                .filter(|s| !s.is_empty())
-                .map(|s| format!("（最接近候选：{s}）"))
-                .unwrap_or_default()
-        );
-        if text.chars().count() + line.chars().count() > 3700 {
-            text.push_str("其余结果请在插件巡检历史查看。\n");
-            break;
-        }
-        text.push_str(&line);
+        Assessment::from_candidate(&self.model, candidate, e.probability)
     }
-    text.push_str("指纹归因仅供参考，不证明实际模型身份。");
-    text
+
+    fn track_abnormal(&self, outcomes: &mut BTreeMap<String, bool>) {
+        for e in &self.entries {
+            if let Some(result) = self.scored_entry(e) {
+                let abnormal = match result.verdict {
+                    Verdict::Consistent => false,
+                    Verdict::Degraded | Verdict::Routed => true,
+                    Verdict::Gray => continue,
+                };
+                outcomes.insert(e.account_id.clone(), abnormal);
+            }
+        }
+    }
+
+    fn alert_summary(&self, prior: &BTreeMap<String, bool>) -> Option<String> {
+        let mut text = format!(
+            "指纹巡检 · {}\n请求模型：{}\n时间：{} UTC\n轮次：{}\n",
+            self.plan_name,
+            self.model,
+            chrono::DateTime::from_timestamp(self.started_at, 0)
+                .map(|d| d.format("%F %T").to_string())
+                .unwrap_or_default(),
+            self.id,
+        );
+        let mut needed = self.status == "interrupted";
+        if needed {
+            text.push_str("巡检中断\n");
+        }
+        for e in &self.entries {
+            let event = if e.status == "interrupted" {
+                "巡检中断".to_owned()
+            } else {
+                let Some(result) = self.scored_entry(e) else {
+                    continue;
+                };
+                let Some(model) = result.model else { continue };
+                let percent = e.probability? * 100.0;
+                match result.verdict {
+                    Verdict::Degraded => {
+                        format!("降智 · {} → {model}（{percent:.1}%）", self.model)
+                    }
+                    Verdict::Routed => {
+                        format!("路由到 {model} · 请求 {}（{percent:.1}%）", self.model)
+                    }
+                    Verdict::Consistent
+                        if e.recovered
+                            && (self.rule_version.is_some()
+                                || prior.get(&e.account_id) == Some(&true)) =>
+                    {
+                        format!("恢复一致 · {model}（{percent:.1}%）")
+                    }
+                    _ => continue,
+                }
+            };
+            needed = true;
+            let line = format!("• {}：{event}\n", e.name);
+            if text.chars().count() + line.chars().count() > 3700 {
+                text.push_str("其余提醒请在插件巡检历史查看。\n");
+                break;
+            }
+            text.push_str(&line);
+        }
+        needed.then_some(text)
+    }
 }

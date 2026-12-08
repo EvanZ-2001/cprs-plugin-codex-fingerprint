@@ -29,6 +29,8 @@ struct FakeHost {
     key_enabled: Option<bool>,
     denied_accounts: Vec<String>,
     duplicate_account: bool,
+    accepted_attempts: Option<usize>,
+    sample_text: Option<String>,
 }
 impl FakeHost {
     fn callback(&mut self, method: &str, params: &Value, payload: &[u8]) -> support::CallbackReply {
@@ -127,7 +129,7 @@ impl FakeHost {
                     fault.http_status = Some(503);
                     return Err(fault);
                 }
-                if self.fail {
+                if self.fail || self.accepted_attempts.is_some_and(|limit| self.executions > limit) {
                     let mut error =
                         PluginFault::new(ErrorCode::Rejected, "private data must not be persisted");
                     error.http_status = Some(429);
@@ -145,7 +147,7 @@ impl FakeHost {
                     events: vec![
                         ExecutionEvent::canonical(CanonicalEvent::TextDelta {
                             index: 0,
-                            text: golden[0]["outputs"][0]["text"].as_str().unwrap().into(),
+                            text: self.sample_text.clone().unwrap_or_else(|| golden[0]["outputs"][0]["text"].as_str().unwrap().into()),
                         }),
                         ExecutionEvent::canonical(CanonicalEvent::Usage {
                             usage: Usage {
@@ -241,6 +243,9 @@ async fn manual_run_is_pinned_and_persists_after_new_session() {
         .await;
     assert_eq!(status, 200);
     assert_eq!(record["id"], reloaded["id"]);
+    assert_eq!(history[0]["verdict"], reloaded["verdict"]);
+    assert_eq!(history[0]["rule_version"], 1);
+    assert_eq!(history[0]["assessment"], reloaded["assessment"]);
     assert_eq!(reloaded["samples"].as_array().unwrap().len(), 3);
     let (status, _) = peer
         .api(
@@ -659,7 +664,7 @@ async fn overlapping_plans_share_account_mutex_and_stale_edits_are_rejected() {
 }
 
 #[tokio::test]
-async fn uncovered_model_runs_and_warns_on_every_mismatch() {
+async fn uncovered_model_routes_to_a_known_model_with_notifications_disabled_globally() {
     let mut peer = Peer::start().await;
     let mut fake = FakeHost {
         allowed: true,
@@ -685,12 +690,12 @@ async fn uncovered_model_runs_and_warns_on_every_mismatch() {
             .unwrap();
         let round = &fake.state[&format!("rounds:{rid}")].1;
         assert_eq!(round["referenceCovered"], false);
-        assert_eq!(round["entries"][0]["status"], "mismatch");
+        assert_eq!(round["entries"][0]["status"], "routed");
+        assert!(round["entries"][0]["identifiedModel"].is_string());
+        assert_eq!(round["ruleVersion"], 1);
         assert_eq!(plan["outcomes"]["test-account"], "mismatch");
-        let msg = round["notification"]["text"].as_str().unwrap();
-        for label in ["参考库未覆盖", "疑似指纹不一致", "最接近候选"] {
-            assert!(msg.contains(label));
-        }
+        assert_eq!(round["notification"]["status"], "not_needed");
+        assert_eq!(round["notification"]["text"], "");
         assert_eq!(fake.executions, n * 3);
         let record = fake.state["history:test-account"].1["records"]
             .as_array()
@@ -700,6 +705,206 @@ async fn uncovered_model_runs_and_warns_on_every_mismatch() {
         assert_eq!(record["reference_covered"], false);
         assert_eq!(record["status"], "completed");
     }
+}
+
+#[tokio::test]
+async fn record_snapshot_and_round_distinguish_partial_not_model_from_missing_evidence() {
+    for (accepted, not_model, verdict) in [
+        (1, true, "gray"),
+        (2, true, "gray"),
+        (3, true, "gray"),
+        (1, false, "inconclusive"),
+        (2, false, "inconclusive"),
+        (0, false, "failed"),
+    ] {
+        let mut peer = Peer::start().await;
+        let mut fake = FakeHost {
+            allowed: true,
+            accepted_attempts: Some(accepted),
+            sample_text: not_model.then(|| "42,".repeat(200)),
+            ..Default::default()
+        };
+        let plan_id = create_plan(&mut peer, &mut fake).await;
+        assert_eq!(
+            plan_action(&mut peer, &mut fake, &plan_id, "run").await.0,
+            200
+        );
+        maintain(&mut peer, &mut fake).await;
+        let (_, view) = peer
+            .api("GET", "api/snapshot", None, |m, p, b| {
+                fake.callback(m, p, b)
+            })
+            .await;
+        let record = &view["accounts"][0]["records"][0];
+        assert_eq!(record["verdict"], verdict, "{accepted} {not_model}");
+        let (_, detail) = peer
+            .api(
+                "POST",
+                "api/record",
+                Some(json!({"accountId":"test-account","id":record["id"]})),
+                |m, p, b| fake.callback(m, p, b),
+            )
+            .await;
+        let (_, overview) = peer
+            .api("GET", "api/inspection", None, |m, p, b| {
+                fake.callback(m, p, b)
+            })
+            .await;
+        let round = &overview["rounds"][0];
+        let entry = &round["entries"][0];
+        assert_eq!(detail["verdict"], verdict);
+        assert_eq!(entry["status"], verdict);
+        assert_eq!(round["notification"]["status"], "not_needed");
+        assert_eq!(round["canRetry"], false);
+        if accepted > 0 {
+            assert_eq!(entry["usedOutputs"], accepted);
+            assert_eq!(detail["attribution"]["used_outputs"], accepted);
+        }
+        if not_model {
+            assert_eq!(record["assessment"]["reason"], "not_model");
+            assert_eq!(entry["reason"], "not_model");
+            assert_eq!(detail["attribution"]["results"], json!([]));
+        }
+        assert!(entry["identifiedModel"].is_null() && entry["probability"].is_null());
+        assert_eq!(fake.executions, 3);
+    }
+}
+
+#[tokio::test]
+async fn an_index_rewritten_by_the_old_package_recovers_only_82_model_rule_metadata() {
+    let mut peer = Peer::start().await;
+    let mut fake = FakeHost {
+        allowed: true,
+        ..Default::default()
+    };
+    let (status, _) = peer
+        .api("POST", "api/run", Some(run("test-group")), |m, p, b| {
+            fake.callback(m, p, b)
+        })
+        .await;
+    assert_eq!(status, 200);
+    maintain(&mut peer, &mut fake).await;
+    let records = fake.state.get_mut("history:test-account").unwrap().1["records"]
+        .as_array_mut()
+        .unwrap();
+    let row = &mut records[0];
+    let assessment = row.as_object_mut().unwrap().remove("assessment").unwrap();
+    row.as_object_mut().unwrap().remove("rule_version");
+    let mut legacy = row.clone();
+    legacy["id"] = json!("old");
+    legacy["detector_revision"] =
+        json!("sha256:a55d4bb275b09b630d9deeeac5a119077869a40dc65132ffff0ab87e58b7c9e9");
+    records.push(legacy);
+    let (status, view) = peer
+        .api("GET", "api/snapshot", None, |m, p, b| {
+            fake.callback(m, p, b)
+        })
+        .await;
+    assert_eq!(status, 200);
+    let restored = &view["accounts"][0]["records"];
+    assert_eq!(restored[0]["assessment"], assessment);
+    assert_eq!(restored[0]["verdict"], assessment["verdict"]);
+    assert_eq!(restored[0]["rule_version"], 1);
+    assert!(restored[1].get("rule_version").is_none());
+    assert!(restored[1].get("assessment").is_none());
+}
+
+#[tokio::test]
+async fn legacy_pending_messages_and_retries_are_filtered_by_original_evidence() {
+    let mut fake = FakeHost::default();
+    let mut peer = Peer::start().await;
+    let id = create_plan(&mut peer, &mut fake).await;
+    drop(peer);
+
+    let plan = &mut fake.state.get_mut("inspections:catalog").unwrap().1["plans"][0];
+    plan["notify"] = json!(true);
+    plan.as_object_mut().unwrap().remove("outcomeRuleVersion");
+    plan["rounds"] = json!(["mixed", "recovery", "no_alert"]);
+    plan["outcomes"] = json!({"luna":"mismatch","low":"mismatch","unknown":"mismatch"});
+    let entry = |name: &str, candidate: &str, p: f64, status: &str, recovered: bool| {
+        json!({
+            "accountId":name,"name":name,"recordId":name,"status":status,"prediction":candidate,
+            "probability":p,"error":null,"recovered":recovered
+        })
+    };
+    let mixed = vec![
+        entry("luna", "gpt-6-luna", 0.85, "mismatch", false),
+        entry("route", "gpt-6.2-sol", 0.96, "mismatch", false),
+        entry("low", "gpt-6-luna", 0.84999, "mismatch", false),
+        entry("unknown", "invalid/unknown", 1.0, "mismatch", false),
+    ];
+    let recovery = vec![
+        entry("route", "gpt-6-astra/6.1-sol", 0.86, "consistent", true),
+        entry("low", "gpt-6-astra/6.1-sol", 0.99, "consistent", true),
+    ];
+    let ineligible = vec![entry("low", "gpt-6.2-sol", 0.80, "mismatch", false)];
+    for (rid, entries, status) in [
+        ("mixed", mixed, "pending"),
+        ("recovery", recovery, "pending"),
+        ("no_alert", ineligible, "failed"),
+    ] {
+        let r = json!({"id":rid,"planId":id,"planName":"history","model":"gpt-6.1-sol",
+            "trigger":"manual","startedAt":1,"finishedAt":2,"status":"completed","groupIds":[],
+            "entries":entries,"error":null,"notification":{"status":status,"attempts":1,
+                "next_at":9999999999i64,"error":null,"text":"outdated body"}});
+        fake.state.insert(format!("rounds:{rid}"), (1, r));
+    }
+
+    // 非法模拟配置可测试确定失败及人工重试；不会建立网络连接。
+    let mut peer = Peer::configured(
+        json!({"telegramEnabled":true,"telegramChatId":"1","telegramBotToken":"bad token"}),
+    )
+    .await;
+    let (status, snapshot) = peer
+        .api("GET", "api/inspection", None, |m, p, b| {
+            fake.callback(m, p, b)
+        })
+        .await;
+    assert_eq!(status, 200, "{snapshot}");
+    assert_eq!(snapshot["rounds"][0]["id"], "no_alert");
+    assert_eq!(snapshot["rounds"][0]["canRetry"], false);
+    let text = fake.state["rounds:mixed"].1["notification"]["text"]
+        .as_str()
+        .unwrap();
+    assert!(text.contains("降智 · gpt-6.1-sol → gpt-6-luna（85.0%）"));
+    assert!(text.contains("路由到 gpt-6.2-sol"));
+    assert!(!text.contains("low") && !text.contains("unknown"));
+    let text = fake.state["rounds:recovery"].1["notification"]["text"]
+        .as_str()
+        .unwrap();
+    assert!(text.contains("route：恢复一致"));
+    assert!(!text.contains("low"));
+    let outcomes = &fake.state["inspections:catalog"].1["plans"][0]["outcomes"];
+    assert_eq!(outcomes, &json!({"luna":"mismatch"}));
+
+    let retry_body =
+        |version, rid| json!({"id":id,"action":"retry","expectedVersion":version,"roundId":rid});
+    let version = fake.state["inspections:catalog"].0;
+    let (status, _) = peer
+        .api(
+            "POST",
+            "api/inspection/action",
+            Some(retry_body(version, "no_alert")),
+            |m, p, b| fake.callback(m, p, b),
+        )
+        .await;
+    assert_eq!(status, 400);
+    fake.state.get_mut("rounds:mixed").unwrap().1["notification"]["status"] = json!("unknown");
+    let (status, _) = peer
+        .api(
+            "POST",
+            "api/inspection/action",
+            Some(retry_body(version, "mixed")),
+            |m, p, b| fake.callback(m, p, b),
+        )
+        .await;
+    assert_eq!(status, 200);
+    maintain(&mut peer, &mut fake).await;
+    let notification = &fake.state["rounds:mixed"].1["notification"];
+    assert_eq!(notification["attempts"], 1);
+    assert_eq!(notification["status"], "failed");
+    assert!(notification["text"].as_str().unwrap().contains("降智"));
+    assert_eq!(fake.executions, 0);
 }
 
 #[tokio::test]

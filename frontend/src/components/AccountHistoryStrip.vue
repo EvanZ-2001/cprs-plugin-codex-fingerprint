@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import type { SnapshotRecord } from '../api/types'
+import type { Record } from '../api/types'
 import { computed } from 'vue'
 import { recentResults } from '../presenter'
 
-const props = defineProps<{ records: SnapshotRecord[] }>()
+const props = defineProps<{ records: Record[] }>()
 const history = computed(() => recentResults(props.records))
 </script>
 
@@ -15,13 +15,13 @@ const history = computed(() => recentResults(props.records))
         <span v-for="n in history.padding" :key="n" class="history-cell bg-z-fill-tertiary" aria-hidden="true" />
         <span
           v-for="cell in history.cells" :key="cell.id" class="history-cell"
-          :class="{ 'bg-z-success': cell.verdict === 'consistent', 'bg-z-error': cell.verdict === 'mismatch', 'history-pending': cell.verdict !== 'consistent' && cell.verdict !== 'mismatch' }"
+          :data-verdict="cell.verdict"
           role="img" :aria-label="cell.title" :title="cell.title"
         />
       </div>
     </div>
     <div class="text-z-xs">
-      <span class="text-z-text-secondary">通过率</span>
+      <span class="text-z-text-secondary" title="（一致＋灰测）÷（一致＋降智＋路由＋灰测），旧记录按当时的一致或不一致计入">通过率</span>
       <p class="mt-1 font-semibold tabular-nums">
         {{ history.rate }}<span v-if="history.evaluated" class="ml-1 font-normal text-z-text-secondary">（{{ history.passed }}/{{ history.evaluated }}）</span>
       </p>
@@ -49,11 +49,10 @@ const history = computed(() => recentResults(props.records))
   border-radius: 2px;
 }
 
-.history-pending {
-  background: repeating-linear-gradient(
-    135deg,
-    var(--z-color-text-tertiary) 0 1px,
-    var(--z-color-fill-tertiary) 1px 4px
+.history-cell[data-verdict] {
+  background: var(
+    --verdict-color,
+    repeating-linear-gradient(135deg, var(--z-color-text-tertiary) 0 1px, var(--z-color-fill-tertiary) 1px 4px)
   );
 }
 </style>

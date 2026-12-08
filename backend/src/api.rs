@@ -298,18 +298,11 @@ async fn route(
             Ok(json!({"groupIds":ids}))
         }
         ("POST", "api/telegram/test") => {
-            let result = tokio::select! {
-                _ = call.cancellation.cancelled() => return Err(PluginFault::new(ErrorCode::Cancelled, "通知已取消")),
-                result = inspector.telegram.send("Codex 指纹巡检 · Telegram 测试通知\n通知通道已连接；本操作没有调用模型。") => result,
-            };
-            match result {
-                crate::telegram::Delivery::Sent => Ok(json!({"sent":true})),
-                crate::telegram::Delivery::Failed(s) | crate::telegram::Delivery::Retry(s, _) => {
-                    Err(invalid(&s))
-                }
-                crate::telegram::Delivery::Unknown => {
-                    Err(invalid("发送结果未知，请先检查Telegram再决定是否重试"))
-                }
+            tokio::select! {
+                _ = call.cancellation.cancelled() => Err(PluginFault::new(ErrorCode::Cancelled, "连接检查已取消")),
+                result = inspector.telegram.check_connection() => result
+                    .map(|()| json!({"checked":true}))
+                    .map_err(|error| invalid(&error)),
             }
         }
         ("GET", "api/snapshot") => {
@@ -456,7 +449,15 @@ async fn route(
             let mut record = crate::storage::detail(&call.host, &req.account_id, &req.id).await?;
             record.status = summary.status;
             record.error = summary.error;
-            Ok(json!(record.with_reference_coverage()))
+            let active = jobs.active.lock().await;
+            let verdict = match active.get(&req.account_id) {
+                Some(task) if task.record_id == record.id => task.progress.status.as_str(),
+                _ => crate::inspection::classify(&record),
+            };
+            Ok(json!(SnapshotRecord {
+                record: record.with_reference_coverage(),
+                verdict
+            }))
         }
         _ => Err(invalid("管理接口不存在")),
     }

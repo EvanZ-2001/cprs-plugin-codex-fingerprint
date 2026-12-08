@@ -38,6 +38,12 @@ pub struct Notification {
 }
 
 impl Notification {
+    pub fn not_needed() -> Self {
+        Self {
+            status: "not_needed".into(),
+            ..Self::default()
+        }
+    }
     pub fn pending(text: String) -> Self {
         Self {
             status: "pending".into(),
@@ -90,15 +96,61 @@ impl Telegram {
     pub fn enabled(&self) -> bool {
         self.config.telegram_enabled
     }
-    pub async fn send(&self, text: &str) -> Delivery {
+    fn client(&self) -> Result<&reqwest::Client, String> {
         if !self.enabled() {
-            return Delivery::Failed("Telegram通知未启用".into());
+            return Err("Telegram通知未启用".into());
         }
-        if let Some(error) = &self.error {
-            return Delivery::Failed(error.clone());
+        self.client.as_ref().ok_or_else(|| {
+            self.error
+                .clone()
+                .unwrap_or_else(|| "通知客户端不可用".into())
+        })
+    }
+
+    fn url(&self, method: &str) -> String {
+        format!(
+            "https://api.telegram.org/bot{}/{method}",
+            self.config.telegram_bot_token
+        )
+    }
+
+    pub async fn check_connection(&self) -> Result<(), String> {
+        let client = self.client()?;
+        for (method, body) in [
+            ("getMe", json!({})),
+            ("getChat", json!({"chat_id":self.config.telegram_chat_id})),
+        ] {
+            let response = client
+                .post(self.url(method))
+                .json(&body)
+                .send()
+                .await
+                .map_err(|_| "Telegram或指定代理连接失败".to_owned())?;
+            let status = response.status().as_u16();
+            if status != 200 {
+                return Err(format!(
+                    "Telegram {method} 检查失败（HTTP {status}），请检查配置"
+                ));
+            }
+            let bytes = read_response(response)
+                .await
+                .ok_or("Telegram响应读取失败或过大")?;
+            let result: Value =
+                serde_json::from_slice(&bytes).map_err(|_| "Telegram响应格式无效".to_owned())?;
+            if result["ok"] != true
+                || result["result"]["id"].as_i64().is_none()
+                || (method == "getMe" && result["result"]["is_bot"] != true)
+            {
+                return Err(format!("Telegram {method} 检查未通过"));
+            }
         }
-        let Some(client) = &self.client else {
-            return Delivery::Failed("通知客户端不可用".into());
+        Ok(())
+    }
+
+    pub async fn send(&self, text: &str) -> Delivery {
+        let client = match self.client() {
+            Ok(client) => client,
+            Err(error) => return Delivery::Failed(error),
         };
         let mut body = json!({"chat_id":self.config.telegram_chat_id,"text":text.chars().take(3900).collect::<String>(),"link_preview_options":{"is_disabled":true}});
         if !self.config.telegram_thread_id.is_empty() {
@@ -109,11 +161,12 @@ impl Telegram {
                     .unwrap_or_default()
             );
         }
-        let url = format!(
-            "https://api.telegram.org/bot{}/sendMessage",
-            self.config.telegram_bot_token
-        );
-        let response = match client.post(url).json(&body).send().await {
+        let response = match client
+            .post(self.url("sendMessage"))
+            .json(&body)
+            .send()
+            .await
+        {
             Ok(r) => r,
             Err(e) if e.is_connect() => {
                 return Delivery::Retry("Telegram或指定代理连接失败".into(), 30);
@@ -122,9 +175,8 @@ impl Telegram {
         };
         let code = response.status().as_u16();
         // 不保存原始HTTP错误、URL或Telegram描述，避免Token/代理凭据进入日志。
-        let bytes = match response.bytes().await {
-            Ok(b) if b.len() <= 65536 => b,
-            _ => return Delivery::Unknown,
+        let Some(bytes) = read_response(response).await else {
+            return Delivery::Unknown;
         };
         let result: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         if code == 200 && result["ok"] == true {
@@ -143,6 +195,17 @@ impl Telegram {
             "Telegram发送被拒绝（HTTP {code}），请检查Bot、Chat ID及权限"
         ))
     }
+}
+
+async fn read_response(mut response: reqwest::Response) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if bytes.len() + chunk.len() > 65_536 {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Some(bytes)
 }
 
 pub fn build_client(c: &Config) -> Result<reqwest::Client, String> {

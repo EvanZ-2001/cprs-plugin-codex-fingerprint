@@ -3,8 +3,9 @@ import type { InspectionPlan, InspectionSnapshot, PlanForm, Snapshot } from '../
 import { ZButton, ZCard, ZCheckbox, ZDialog, ZSelect } from '@codex-proxy/ui'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
-import { effortLabel, percent } from '../presenter'
+import { effortLabel, entryDescription } from '../presenter'
 import EffortSelect from './EffortSelect.vue'
+import VerdictLabel from './VerdictLabel.vue'
 
 const props = defineProps<{ snapshot: Snapshot }>()
 const emit = defineEmits<{ detail: [account: string, record: string] }>()
@@ -30,7 +31,7 @@ let epoch = 0
 const format = (s: number | null) => s ? new Date(s * 1000).toLocaleString('zh-CN', { hour12: false }) : '—'
 const groupNames = (ids: string[]) => ids.map(id => props.snapshot.groups.find(g => g.id === id)?.name || id).join('、') || '没有显式分组'
 const targetCount = computed(() => props.snapshot.accounts.filter(a => a.enabled && a.groupIds.some(id => groups.value.includes(id))).length)
-const labels: { [key: string]: string } = { running: '执行中', stopping: '正在停止', completed: '已完成', paused: '已暂停', interrupted: '已中断', cancelled: '已停止', queued: '等待结果', consistent: '指纹一致', mismatch: '疑似指纹不一致', inconclusive: '结果不足', failed: '失败', disabled: '账号停用', busy: '账号正在检测', sent: '已发送', pending: '等待发送', sending: '发送中', unknown: '发送结果未知', not_needed: '无需通知' }
+const labels: { [key: string]: string } = { running: '执行中', stopping: '正在停止', completed: '已完成', paused: '已暂停', interrupted: '已中断', cancelled: '已停止', queued: '等待结果', failed: '失败', disabled: '账号停用', busy: '账号正在检测', sent: '已发送', pending: '等待发送', sending: '发送中', unknown: '发送结果未知', not_needed: '无需通知' }
 async function refresh() {
   state.value = await api.inspection()
 }
@@ -162,7 +163,7 @@ onBeforeUnmount(() => {
               每账号并发
             </p><ZSelect v-model="form.concurrency" :options="[1, 2, 3].map(value => ({ value, label: `${value}` }))" aria-label="巡检每账号并发" />
           </div>
-          <ZCheckbox v-model="form.notify" label="异常及恢复时发送Telegram通知" />
+          <ZCheckbox v-model="form.notify" label="巡检降智、路由、中断或恢复一致时通知" />
         </div>
         <p class="text-z-sm text-z-text-secondary">
           当前分组：{{ groupNames(groups) }} · 目录内 {{ targetCount }} 个启用账号，实际执行以 Key 权限为准。
@@ -229,13 +230,13 @@ onBeforeUnmount(() => {
         在「插件管理 → Codex 指纹检测 → 设置」填写 Bot Token、Chat ID、可选话题 ID 和代理。指定代理失败时不会改为直连。
       </p>
       <p class="mt-1 text-z-xs text-z-text-tertiary">
-        每轮汇总疑似不一致、结果不足、检测失败及恢复一致。正常且无恢复事件时不发送；发送失败不会重新调用模型。
+        每轮汇总降智、路由、巡检中断和恢复一致。灰测结果仅写入历史。
       </p>
       <p v-if="state.telegram.error" class="mt-2 text-z-sm text-z-error">
         {{ state.telegram.error }}
       </p>
-      <ZButton class="mt-3" :disabled="busy || !state.telegram.enabled || !state.telegram.configured" @click="perform(api.testTelegram, '测试通知已发送，请查看Telegram。')">
-        发送测试通知
+      <ZButton class="mt-3" :disabled="busy || !state.telegram.enabled || !state.telegram.configured" @click="perform(api.checkTelegram, 'Telegram Bot 和目标聊天连接检查通过。')">
+        检查 Telegram 连接
       </ZButton>
     </ZCard>
     <ZCard>
@@ -252,7 +253,7 @@ onBeforeUnmount(() => {
         <div class="flex flex-wrap justify-between gap-3">
           <div>
             <p class="font-semibold">
-              {{ r.planName }} · {{ labels[r.status] || r.status }}<span v-if="r.referenceCovered === false"> · 参考库未覆盖</span>
+              {{ r.planName }} · {{ labels[r.status] || r.status }}<span v-if="!r.ruleVersion" class="text-z-xs font-normal text-z-text-secondary">（旧规则）</span><span v-if="r.referenceCovered === false"> · 参考库未收录请求模型</span>
             </p><p class="mt-1 text-z-xs text-z-text-secondary">
               {{ format(r.startedAt) }} · {{ r.trigger === 'scheduled' ? '定时' : '立即巡检' }} · 请求思考强度 {{ effortLabel(r.reasoningEffort) }} · {{ r.entries.length }} 个账号 · 通知{{ labels[r.notification.status] || '未发送' }}
             </p>
@@ -270,15 +271,15 @@ onBeforeUnmount(() => {
           <p v-if="r.notification.error" class="text-z-sm text-z-warning">
             {{ r.notification.error }}
           </p>
-          <ZButton v-if="['failed', 'unknown'].includes(r.notification.status)" size="small" :disabled="busy" @click="confirmation = { id: r.planId, action: 'retry', roundId: r.id, title: '重试通知', text: '只重发本轮摘要，不重新检测。若之前发送结果未知，请先核对Telegram是否已经收到。' }">
+          <ZButton v-if="r.canRetry" size="small" :disabled="busy" @click="confirmation = { id: r.planId, action: 'retry', roundId: r.id, title: '重试通知', text: '只重发本轮摘要，不重新检测。若之前发送结果未知，请先核对Telegram是否已经收到。' }">
             重试通知
           </ZButton>
           <div v-for="e in r.entries" :key="e.accountId" class="flex flex-wrap items-center justify-between gap-2 border-t border-z-border pt-3">
             <div>
               <p class="text-z-sm">
-                {{ e.name }} · {{ e.recovered ? '恢复一致' : labels[e.status] || e.status }}
-              </p><p class="text-z-xs text-z-text-secondary">
-                <span v-if="e.prediction">最接近候选 {{ e.prediction }}</span> {{ e.probability == null ? '' : percent(e.probability) }} {{ e.error || '' }}
+                {{ e.name }} · <VerdictLabel :verdict="e.status" /><span v-if="e.recovered"> · 恢复一致</span>
+              </p><p v-if="entryDescription(e)" class="break-all text-z-xs text-z-text-secondary">
+                {{ entryDescription(e) }}
               </p>
             </div><ZButton v-if="!['queued', 'busy', 'disabled'].includes(e.status) && snapshot.accounts.some(a => a.id === e.accountId && a.records.some(r => r.id === e.recordId))" size="small" @click="emit('detail', e.accountId, e.recordId)">
               检测详情

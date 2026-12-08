@@ -4,11 +4,28 @@ import { registerHooks } from 'node:module'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 
 if (!process.argv[2])
   throw new Error('用法：node scripts/refresh-golden.mjs <固定提交的 lm-detector 源码目录>')
 const root = new URL('../', import.meta.url)
-const source = pathToFileURL(resolve(process.argv[2], 'shared') + '/')
+const checkout = resolve(process.argv[2])
+const source = pathToFileURL(resolve(checkout, 'shared') + '/')
+const read = name => JSON.parse(readFileSync(new URL(name, root), 'utf8'))
+const version = read('backend/data/provenance.json')
+const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: checkout, encoding: 'utf8' }).trim()
+if (head !== version.detector_commit)
+  throw new Error('上游提交与来源记录不一致')
+execFileSync('git', ['diff', '--quiet', 'HEAD', '--', 'shared', 'data'], { cwd: checkout })
+const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+const detectorBytes = readFileSync(resolve(checkout, 'data/shared_detector.bin'))
+const bankBytes = readFileSync(resolve(checkout, 'data/unified_bank.json'))
+if (digest(detectorBytes) !== version.sha256['shared_detector.bin'] || digest(bankBytes) !== version.source_bank_sha256)
+  throw new Error('上游检测器或模型库与来源记录不一致')
+for (const [name, hash] of Object.entries(version.sha256)) {
+  if (digest(readFileSync(new URL(`backend/data/${name}`, root))) !== hash)
+    throw new Error(`本机离线资源与来源记录不一致：${name}`)
+}
 registerHooks({
   resolve(specifier, context, next) {
     if (context.parentURL?.startsWith(source.href) && specifier === './positional')
@@ -18,13 +35,8 @@ registerHooks({
 })
 const { decodeDetector } = await import(new URL('detector-codec.ts', source))
 const { analyzeSharedOutputs } = await import(new URL('shared-detector.ts', source))
-const read = name => JSON.parse(readFileSync(new URL(name, root), 'utf8'))
-const data = readFileSync(new URL('backend/data/shared_detector.bin', root))
-const version = read('backend/data/provenance.json')
-if (createHash('sha256').update(data).digest('hex') !== version.sha256['shared_detector.bin'])
-  throw new Error('检测库与来源记录的摘要不一致')
-const bank = read('backend/data/models.json')
-const detector = decodeDetector(data)
+const bank = JSON.parse(bankBytes)
+const detector = decodeDetector(detectorBytes)
 const path = 'backend/tests/detector/golden.json'
 const cases = read(path).map(({ name, outputs }) => {
   const result = analyzeSharedOutputs(outputs, bank, detector, { allowPartial: true })

@@ -28,6 +28,7 @@ jobs:
         with:
           node-version: 24
       - run: pnpm --dir frontend install --frozen-lockfile
+      - run: pnpm --dir frontend test
       - run: pnpm --dir frontend lint
       - run: cargo fmt --manifest-path backend/Cargo.toml --check
       - run: cargo clippy --manifest-path backend/Cargo.toml --all-targets --locked -- -D warnings

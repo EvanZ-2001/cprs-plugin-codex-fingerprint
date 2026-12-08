@@ -20,6 +20,7 @@ jobs:
         with:
           node-version: 24
       - run: pnpm --dir frontend install --frozen-lockfile
+      - run: pnpm --dir frontend test
       - run: pnpm --dir frontend lint
       - run: pnpm --dir frontend build
       - run: cargo fmt --manifest-path backend/Cargo.toml --check

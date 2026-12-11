@@ -72,6 +72,11 @@ const grayRecords = ['below_threshold', 'not_model'].map(reason => ({
   assert.equal(probabilityPercent(0.85), '85.0%')
   assert.equal(probabilityPercent(0.85001), '85.001%')
   assert.equal(probabilityPercent(0.85 - Number.EPSILON), '<85%')
+  assert.equal(probabilityPercent(0.94999), '94.999%')
+  assert.equal(probabilityPercent(0.95), '95.0%')
+  assert.equal(probabilityPercent(0.95001), '95.001%')
+  assert.equal(probabilityPercent(0.95 - Number.EPSILON), '<95%')
+  assert.equal(probabilityPercent(0.95 + Number.EPSILON), '>95%')
   const detail = recordDescription({
     ...grayRecords[1],
     attribution: { decision: 'not_model', used_outputs: 1, probability: null },

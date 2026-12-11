@@ -31,24 +31,38 @@ fn partial_invalid_and_legacy_records_do_not_become_mismatch() {
 #[test]
 fn calibrated_probability_applies_to_one_candidate_before_model_comparison() {
     for (request, candidate, probability, verdict) in [
-        ("gpt-6.2-sol", "gpt-6.2-sol", 0.84999, Verdict::Gray),
-        ("gpt-6.2-sol", "gpt-6.2-sol", 0.85, Verdict::Consistent),
+        ("gpt-6.2-sol", "gpt-6.2-sol", 0.85, Verdict::Gray),
+        ("gpt-6.2-sol", "gpt-6.2-sol", 0.90, Verdict::Gray),
+        ("gpt-6.2-sol", "gpt-6.2-sol", 0.94999, Verdict::Gray),
+        (
+            "gpt-6.2-sol",
+            "gpt-6.2-sol",
+            0.95_f64.next_down(),
+            Verdict::Gray,
+        ),
+        ("gpt-6.2-sol", "gpt-6.2-sol", 0.95, Verdict::Consistent),
+        (
+            "gpt-6.2-sol",
+            "gpt-6.2-sol",
+            0.95_f64.next_up(),
+            Verdict::Consistent,
+        ),
         (
             "gpt-6-astra",
             "openai/GPT-6.1-SOL",
-            0.85001,
+            0.95001,
             Verdict::Consistent,
         ),
-        ("gpt-5.6-luna", "gpt-5.6-luna", 0.85, Verdict::Consistent),
-        ("gpt-6-luna", "gpt-6-luna", 0.85, Verdict::Consistent),
-        ("gpt-5.6-luna", "gpt-6-luna", 0.85, Verdict::Degraded),
-        ("gpt-6-luna", "gpt-5.6-luna", 0.85, Verdict::Degraded),
-        ("gpt-6.2-sol", "gpt-6-luna", 0.85, Verdict::Degraded),
-        ("gpt-6-luna", "gpt-6.2-sol", 0.85, Verdict::Routed),
-        ("outside-the-bank", "gpt-6.2-sol", 0.85, Verdict::Routed),
+        ("gpt-5.6-luna", "gpt-5.6-luna", 0.95, Verdict::Consistent),
+        ("gpt-6-luna", "gpt-6-luna", 0.95, Verdict::Consistent),
+        ("gpt-5.6-luna", "gpt-6-luna", 0.95, Verdict::Degraded),
+        ("gpt-6-luna", "gpt-5.6-luna", 0.95, Verdict::Degraded),
+        ("gpt-6.2-sol", "gpt-6-luna", 0.95, Verdict::Degraded),
+        ("gpt-6-luna", "gpt-6.2-sol", 0.95, Verdict::Routed),
+        ("outside-the-bank", "gpt-6.2-sol", 0.95, Verdict::Routed),
         ("gpt-6.2-sol", "gpt-6-luna", 0.46, Verdict::Gray),
     ] {
-        let result = Assessment::from_candidate(request, candidate, Some(probability)).unwrap();
+        let result = Assessment::from_candidate(request, candidate, Some(probability), 2).unwrap();
         assert_eq!(result.verdict, verdict);
         if verdict == Verdict::Gray {
             assert_eq!(result.reason, Some(GrayReason::BelowThreshold));
@@ -65,7 +79,7 @@ fn calibrated_probability_applies_to_one_candidate_before_model_comparison() {
         Some(-0.1),
         Some(1.01),
     ] {
-        assert!(Assessment::from_candidate("a", "b", unavailable).is_none());
+        assert!(Assessment::from_candidate("a", "b", unavailable, 2).is_none());
     }
 }
 

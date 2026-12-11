@@ -98,3 +98,7 @@ Telegram配置由宿主握手注入；secretFields仅为telegramBotToken，teleg
 手动提交和巡检计划接受可选的 `reasoningEffort`。缺省或 null 让模型使用默认强度，五个显式值为 low、medium、high、xhigh 和 max。每条任务和轮次保存其请求值，详情沿用原记录的蛇形字段名 `reasoning_effort`。默认请求保留 `reasoning.context`，显式请求在同一对象加入 `effort`。
 
 手动页从 `api/snapshot` 读取 `manualReasoningEffort`。变更仅调用 `POST api/manual-reasoning-effort`，提交 `{choice: {reasoningEffort}, expectedVersion}`。该值保存在实例私有键 `inspections/manual-reasoning-effort`，独立于旧版严格读取的四项手动偏好。回退后旧版会忽略新档位，回退前请暂停采用显式强度的计划并记下设置。
+
+## v0.5.3 模型认定门槛
+
+新检测及巡检使用规则 2，门槛为 95%。账号摘要和详情接口按当次保留的归因和当前规则返回 assessment、rule_version 和 verdict。读取历史不会写回宿主状态。巡检轮次独立保存原始判定，待发送和重试通知按轮次版本使用当时的门槛。

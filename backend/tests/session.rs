@@ -244,7 +244,7 @@ async fn manual_run_is_pinned_and_persists_after_new_session() {
     assert_eq!(status, 200);
     assert_eq!(record["id"], reloaded["id"]);
     assert_eq!(history[0]["verdict"], reloaded["verdict"]);
-    assert_eq!(history[0]["rule_version"], 1);
+    assert_eq!(history[0]["rule_version"], 2);
     assert_eq!(history[0]["assessment"], reloaded["assessment"]);
     assert_eq!(reloaded["samples"].as_array().unwrap().len(), 3);
     let (status, _) = peer
@@ -692,7 +692,7 @@ async fn uncovered_model_routes_to_a_known_model_with_notifications_disabled_glo
         assert_eq!(round["referenceCovered"], false);
         assert_eq!(round["entries"][0]["status"], "routed");
         assert!(round["entries"][0]["identifiedModel"].is_string());
-        assert_eq!(round["ruleVersion"], 1);
+        assert_eq!(round["ruleVersion"], 2);
         assert_eq!(plan["outcomes"]["test-account"], "mismatch");
         assert_eq!(round["notification"]["status"], "not_needed");
         assert_eq!(round["notification"]["text"], "");
@@ -771,7 +771,7 @@ async fn record_snapshot_and_round_distinguish_partial_not_model_from_missing_ev
 }
 
 #[tokio::test]
-async fn an_index_rewritten_by_the_old_package_recovers_only_82_model_rule_metadata() {
+async fn recent_history_uses_current_threshold_for_versioned_and_unversioned_records() {
     let mut peer = Peer::start().await;
     let mut fake = FakeHost {
         allowed: true,
@@ -788,10 +788,13 @@ async fn an_index_rewritten_by_the_old_package_recovers_only_82_model_rule_metad
         .as_array_mut()
         .unwrap();
     let row = &mut records[0];
-    let assessment = row.as_object_mut().unwrap().remove("assessment").unwrap();
-    row.as_object_mut().unwrap().remove("rule_version");
+    row["rule_version"] = json!(1);
+    row["assessment"] = json!({"verdict":"consistent","model":"gpt-6-astra"});
+    row["attribution"]["probability"] = json!(0.90);
     let mut legacy = row.clone();
     legacy["id"] = json!("old");
+    legacy.as_object_mut().unwrap().remove("rule_version");
+    legacy.as_object_mut().unwrap().remove("assessment");
     legacy["detector_revision"] =
         json!("sha256:a55d4bb275b09b630d9deeeac5a119077869a40dc65132ffff0ab87e58b7c9e9");
     records.push(legacy);
@@ -802,11 +805,14 @@ async fn an_index_rewritten_by_the_old_package_recovers_only_82_model_rule_metad
         .await;
     assert_eq!(status, 200);
     let restored = &view["accounts"][0]["records"];
-    assert_eq!(restored[0]["assessment"], assessment);
-    assert_eq!(restored[0]["verdict"], assessment["verdict"]);
-    assert_eq!(restored[0]["rule_version"], 1);
-    assert!(restored[1].get("rule_version").is_none());
-    assert!(restored[1].get("assessment").is_none());
+    for record in restored.as_array().unwrap() {
+        assert_eq!(record["assessment"]["reason"], "below_threshold");
+        assert_eq!(record["verdict"], "gray");
+        assert_eq!(record["rule_version"], 2);
+    }
+    let stored = &fake.state["history:test-account"].1["records"];
+    assert_eq!(stored[0]["assessment"]["verdict"], "consistent");
+    assert!(stored[1].get("rule_version").is_none());
 }
 
 #[tokio::test]
@@ -819,7 +825,7 @@ async fn legacy_pending_messages_and_retries_are_filtered_by_original_evidence()
     let plan = &mut fake.state.get_mut("inspections:catalog").unwrap().1["plans"][0];
     plan["notify"] = json!(true);
     plan.as_object_mut().unwrap().remove("outcomeRuleVersion");
-    plan["rounds"] = json!(["mixed", "recovery", "no_alert"]);
+    plan["rounds"] = json!(["mixed", "recovery", "versioned", "no_alert"]);
     plan["outcomes"] = json!({"luna":"mismatch","low":"mismatch","unknown":"mismatch"});
     let entry = |name: &str, candidate: &str, p: f64, status: &str, recovered: bool| {
         json!({
@@ -837,16 +843,22 @@ async fn legacy_pending_messages_and_retries_are_filtered_by_original_evidence()
         entry("route", "gpt-6-astra/6.1-sol", 0.86, "consistent", true),
         entry("low", "gpt-6-astra/6.1-sol", 0.99, "consistent", true),
     ];
+    let mut versioned = entry("archived", "gpt-6.2-sol", 0.90, "routed", false);
+    versioned["identifiedModel"] = json!("gpt-6.2-sol");
     let ineligible = vec![entry("low", "gpt-6.2-sol", 0.80, "mismatch", false)];
     for (rid, entries, status) in [
         ("mixed", mixed, "pending"),
         ("recovery", recovery, "pending"),
+        ("versioned", vec![versioned], "pending"),
         ("no_alert", ineligible, "failed"),
     ] {
-        let r = json!({"id":rid,"planId":id,"planName":"history","model":"gpt-6.1-sol",
+        let mut r = json!({"id":rid,"planId":id,"planName":"history","model":"gpt-6.1-sol",
             "trigger":"manual","startedAt":1,"finishedAt":2,"status":"completed","groupIds":[],
             "entries":entries,"error":null,"notification":{"status":status,"attempts":1,
                 "next_at":9999999999i64,"error":null,"text":"outdated body"}});
+        if rid == "versioned" {
+            r["ruleVersion"] = json!(1);
+        }
         fake.state.insert(format!("rounds:{rid}"), (1, r));
     }
 
@@ -863,6 +875,14 @@ async fn legacy_pending_messages_and_retries_are_filtered_by_original_evidence()
     assert_eq!(status, 200, "{snapshot}");
     assert_eq!(snapshot["rounds"][0]["id"], "no_alert");
     assert_eq!(snapshot["rounds"][0]["canRetry"], false);
+    let archived = &fake.state["rounds:versioned"].1;
+    assert_eq!(archived["entries"][0]["status"], "routed");
+    assert!(
+        archived["notification"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("90.0%")
+    );
     let text = fake.state["rounds:mixed"].1["notification"]["text"]
         .as_str()
         .unwrap();

@@ -12,14 +12,15 @@ export const effortLabel = (value?: ReasoningEffort | null) => efforts.find(opti
 
 export const percent = (n: number | null | undefined) => n == null ? '—' : `${(n * 100).toFixed(1)}%`
 
-/** 门槛附近增加小数位，避免把门槛以下的结果显示为已达 85%。 */
+/** 门槛附近增加小数位，避免把门槛以下的结果显示为已达门槛。 */
 export function probabilityPercent(value: number | null | undefined) {
   if (value == null || !Number.isFinite(value))
     return '—'
   const percentValue = value * 100
-  if (value !== 0.85 && percentValue.toFixed(1) === '85.0') {
+  const threshold = [85, 95].find(n => value !== n / 100 && percentValue.toFixed(1) === n.toFixed(1))
+  if (threshold !== undefined) {
     const precise = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 5 }).format(percentValue)
-    return precise === '85' ? (value < 0.85 ? '<85%' : '>85%') : `${precise}%`
+    return precise === String(threshold) ? `${value < threshold / 100 ? '<' : '>'}${threshold}%` : `${precise}%`
   }
   return percent(value)
 }

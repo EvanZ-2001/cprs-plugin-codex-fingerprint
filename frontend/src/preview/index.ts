@@ -7,7 +7,7 @@ function example(id: string, assessment: Assessment, prediction: string, probabi
     time: '2026-12-08T05:00:00Z',
     model: 'gpt-5.6-luna',
     verdict: assessment.verdict,
-    rule_version: 1,
+    rule_version: 2,
     assessment,
     status: used === 3 ? 'completed' : 'partial',
     error: null,
@@ -30,10 +30,10 @@ function example(id: string, assessment: Assessment, prediction: string, probabi
 
 export function installPreview() {
   const degraded = example('demo-degraded', { verdict: 'degraded', model: 'gpt-6-luna' }, 'gpt-6-luna', 0.982)
-  const routed = example('demo-routed', { verdict: 'routed', model: 'gpt-6.2-sol' }, 'gpt-6.2-sol', 0.901)
-  const below = example('demo-below', { verdict: 'gray', reason: 'below_threshold' }, 'gpt-5.6-luna', 0.84999)
+  const routed = example('demo-routed', { verdict: 'routed', model: 'gpt-6.2-sol' }, 'gpt-6.2-sol', 0.961)
+  const below = example('demo-below', { verdict: 'gray', reason: 'below_threshold' }, 'gpt-5.6-luna', 0.94999)
   const notModel = example('demo-sequence', { verdict: 'gray', reason: 'not_model' }, '', null, 2)
-  const consistent = example('demo-consistent', { verdict: 'consistent', model: 'gpt-5.6-luna' }, 'gpt-5.6-luna', 0.85)
+  const consistent = example('demo-consistent', { verdict: 'consistent', model: 'gpt-5.6-luna' }, 'gpt-5.6-luna', 0.95)
   const records = [consistent, routed, below, notModel, degraded]
   const snapshot: Snapshot = { manualReasoningEffort: { choice: { reasoningEffort: null }, version: null }, manualPreferences: { version: null, choices: { groupId: '', clientKeyId: '', model: '', concurrency: 1 } }, groups: [{ id: 'demo-group', name: '示例订阅分组', enabled: true }], keys: [{ id: 'demo-key', name: '示例检测 Key', enabled: true }], accounts: [{ id: 'demo-1', name: '示例订阅账号 A', email: null, enabled: true, groupIds: ['demo-group'], records, running: null }, { id: 'demo-2', name: '示例订阅账号 B', email: null, enabled: true, groupIds: ['demo-group'], records: [], running: null }], aliases: { 'gpt-6.1-sol': 'gpt-6-astra' }, storageError: null, detectorRevision: 'preview' }
   const inspections: InspectionSnapshot = {
@@ -42,7 +42,7 @@ export function installPreview() {
     plans: [{ id: 'demo-plan', name: '订阅账号巡检', clientKeyId: 'demo-key', model: 'gpt-5.6-luna', intervalHours: 6, concurrency: 1, notify: true, enabled: true, nextAt: 1793649600, pausedReason: null, activeRound: null, rounds: ['demo-round'], outcomes: {} }],
     rounds: [{
       id: 'demo-round',
-      ruleVersion: 1,
+      ruleVersion: 2,
       canRetry: false,
       planId: 'demo-plan',
       planName: '订阅账号巡检',

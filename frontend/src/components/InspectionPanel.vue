@@ -244,7 +244,7 @@ onBeforeUnmount(() => {
         巡检历史
       </h2>
       <p class="mt-1 text-z-xs text-z-text-tertiary">
-        每个计划保留最近20轮摘要；账号完整检测详情沿用最近40次的保留规则。
+        每个计划保留最近 20 轮的原始结论。打开检测详情可查看账号最近 40 次按当前规则评估的结果。
       </p>
       <p v-if="!state.rounds.length" class="py-8 text-center text-z-text-secondary">
         尚无巡检记录
@@ -253,7 +253,7 @@ onBeforeUnmount(() => {
         <div class="flex flex-wrap justify-between gap-3">
           <div>
             <p class="font-semibold">
-              {{ r.planName }} · {{ labels[r.status] || r.status }}<span v-if="!r.ruleVersion" class="text-z-xs font-normal text-z-text-secondary">（旧规则）</span><span v-if="r.referenceCovered === false"> · 参考库未收录请求模型</span>
+              {{ r.planName }} · {{ labels[r.status] || r.status }}<span v-if="(r.ruleVersion ?? 0) < 2" class="text-z-xs font-normal text-z-text-secondary">{{ r.ruleVersion === 1 ? '（85% 门槛）' : '（旧规则）' }}</span><span v-if="r.referenceCovered === false"> · 参考库未收录请求模型</span>
             </p><p class="mt-1 text-z-xs text-z-text-secondary">
               {{ format(r.startedAt) }} · {{ r.trigger === 'scheduled' ? '定时' : '立即巡检' }} · 请求思考强度 {{ effortLabel(r.reasoningEffort) }} · {{ r.entries.length }} 个账号 · 通知{{ labels[r.notification.status] || '未发送' }}
             </p>

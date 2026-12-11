@@ -857,7 +857,12 @@ impl Round {
             }
             id
         };
-        Assessment::from_candidate(&self.model, candidate, e.probability)
+        Assessment::from_candidate(
+            &self.model,
+            candidate,
+            e.probability,
+            self.rule_version.unwrap_or(1),
+        )
     }
 
     fn track_abnormal(&self, outcomes: &mut BTreeMap<String, bool>) {

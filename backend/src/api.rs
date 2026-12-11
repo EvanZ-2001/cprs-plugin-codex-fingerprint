@@ -24,6 +24,21 @@ struct SnapshotRecord<'a> {
     verdict: &'a str,
 }
 
+impl<'a> SnapshotRecord<'a> {
+    // 账号历史按现行门槛解读原始概率，巡检轮次单独保存当时的结论。
+    fn recent(mut record: storage::Record, active_status: Option<&'a str>) -> Self {
+        if record.rule_version != Some(storage::RULE_VERSION) {
+            record.assessment = storage::Assessment::from_record(&record);
+            record.rule_version = Some(storage::RULE_VERSION);
+        }
+        let verdict = active_status.unwrap_or_else(|| crate::inspection::classify(&record));
+        Self {
+            record: record.with_reference_coverage(),
+            verdict,
+        }
+    }
+}
+
 pub fn registration() -> ManagementRegistration {
     ManagementRegistration {
         routes: [
@@ -326,14 +341,11 @@ async fn route(
                     .records
                     .iter()
                     .map(|record| {
-                        let verdict = match &active {
-                            Some((id, progress)) if id == &record.id => progress.status.as_str(),
-                            _ => crate::inspection::classify(record),
-                        };
-                        SnapshotRecord {
-                            record: record.summary().with_reference_coverage(),
-                            verdict,
-                        }
+                        let status = active
+                            .as_ref()
+                            .filter(|(id, _)| id == &record.id)
+                            .map(|(_, progress)| progress.status.as_str());
+                        SnapshotRecord::recent(record.summary(), status)
                     })
                     .collect();
                 rows.push(json!({
@@ -450,14 +462,11 @@ async fn route(
             record.status = summary.status;
             record.error = summary.error;
             let active = jobs.active.lock().await;
-            let verdict = match active.get(&req.account_id) {
-                Some(task) if task.record_id == record.id => task.progress.status.as_str(),
-                _ => crate::inspection::classify(&record),
-            };
-            Ok(json!(SnapshotRecord {
-                record: record.with_reference_coverage(),
-                verdict
-            }))
+            let status = active
+                .get(&req.account_id)
+                .filter(|task| task.record_id == record.id)
+                .map(|task| task.progress.status.as_str());
+            Ok(json!(SnapshotRecord::recent(record, status)))
         }
         _ => Err(invalid("管理接口不存在")),
     }

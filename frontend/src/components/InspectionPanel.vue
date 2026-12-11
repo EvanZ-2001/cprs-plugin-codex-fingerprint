@@ -244,7 +244,7 @@ onBeforeUnmount(() => {
         巡检历史
       </h2>
       <p class="mt-1 text-z-xs text-z-text-tertiary">
-        每个计划保留最近20轮摘要；账号完整检测详情沿用最近20次的保留规则。
+        每个计划保留最近20轮摘要；账号完整检测详情沿用最近40次的保留规则。
       </p>
       <p v-if="!state.rounds.length" class="py-8 text-center text-z-text-secondary">
         尚无巡检记录

@@ -3,7 +3,7 @@
   "name": "codex-fingerprint",
   "displayName": "Codex 指纹检测",
   "publisher": "evanz-2001",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "按账号检测Codex指纹，支持动态Key分组巡检和Telegram通知",
   "license": "MIT",
   "author": "EvanZ-2001",
@@ -68,7 +68,7 @@
   "state": [
     {
       "namespace": "history",
-      "schemaVersion": 1,
+      "schemaVersion": 2,
       "schema": {
         "type": "object",
         "required": [
@@ -77,7 +77,7 @@
         "properties": {
           "records": {
             "type": "array",
-            "maxItems": 20,
+            "maxItems": 40,
             "items": {
               "type": "object"
             }
@@ -88,7 +88,7 @@
       "maximumRecords": 2000,
       "maximumBytes": 16777216,
       "maximumValueBytes": 262144,
-      "migratesFrom": []
+      "migratesFrom": [1]
     },
     {
       "namespace": "records",

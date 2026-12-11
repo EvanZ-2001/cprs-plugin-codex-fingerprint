@@ -1114,3 +1114,43 @@ async fn effort_preference_uses_its_own_version_and_rejects_unknown_levels() {
         json!({"reasoningEffort":null})
     );
 }
+
+#[tokio::test]
+async fn history_migration_keeps_every_key_only_for_the_supported_transition() {
+    use gateway_plugin_sdk::Message;
+
+    let mut peer = Peer::start().await;
+    for (namespace, from, to, supported) in [
+        ("history", 1, 2, true),
+        ("records", 1, 2, false),
+        ("history", 2, 1, false),
+    ] {
+        let batch = json!({
+            "namespace": namespace, "from_schema_version": from, "to_schema_version": to,
+            "records": [
+                {"key": "a", "version": 3, "value": {"records": [{"old_field": 1}]}},
+                {"key": "b", "version": 7, "value": {"records": []}}
+            ]
+        });
+        let frame = peer
+            .call_with(
+                "plugin.state.migrate",
+                Stage::Configuration,
+                json!({}),
+                serde_json::to_vec(&batch).unwrap(),
+                |_, _, _| panic!("历史迁移不需要宿主回调"),
+            )
+            .await;
+        if supported {
+            assert!(matches!(frame.message, Message::Result { .. }));
+            assert_eq!(
+                serde_json::from_slice::<Value>(&frame.payload).unwrap(),
+                json!({
+                    "changes": [{"action": "keep", "key": "a"}, {"action": "keep", "key": "b"}]
+                })
+            );
+        } else {
+            assert!(matches!(frame.message, Message::Error { .. }));
+        }
+    }
+}

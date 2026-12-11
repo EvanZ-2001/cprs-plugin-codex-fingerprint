@@ -84,15 +84,27 @@ export function entryDescription(entry: InspectionEntry) {
   return [description, entry.error].filter(Boolean).join(' · ')
 }
 
+export const historyLimit = 40
+
 export function recentResults(records: Record[]) {
-  const cells = records.slice(-20).map((record) => {
+  const cells = records.slice(-historyLimit).map((record) => {
     const time = timestamp(record.time)
     const label = [time, record.inspection ? '巡检' : '手动', record.model, verdictLabel(record.verdict), !record.rule_version && '旧规则', recordDescription(record)]
     return { id: record.id, verdict: record.verdict, title: label.filter(Boolean).join(' · '), time }
   })
-  const passed = cells.filter(c => ['consistent', 'routed', 'gray'].includes(c.verdict)).length
+  const grayCount = cells.filter(c => c.verdict === 'routed' || c.verdict === 'gray').length
+  const passed = grayCount + cells.filter(c => c.verdict === 'consistent').length
   const evaluated = passed + cells.filter(c => ['degraded', 'mismatch'].includes(c.verdict)).length
-  return { cells, padding: 20 - cells.length, passed, evaluated, rate: percent(evaluated ? passed / evaluated : null), latest: cells.at(-1)?.time ?? '尚无检测' }
+  return {
+    cells,
+    padding: historyLimit - cells.length,
+    passed,
+    grayCount,
+    evaluated,
+    rate: percent(evaluated ? passed / evaluated : null),
+    grayRate: percent(evaluated ? grayCount / evaluated : null),
+    latest: cells.at(-1)?.time ?? '尚无检测',
+  }
 }
 
 export const tokens = (n: number | null) => n == null ? '未知' : n.toLocaleString('zh-CN')

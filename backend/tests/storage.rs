@@ -1,9 +1,9 @@
 //! 历史限制与同任务更新的幂等语义
 use cprs_plugin_codex_fingerprint::storage::{Record, Usage, upsert};
 #[test]
-fn retains_twenty_newest_and_updates_without_duplicating() {
+fn retains_forty_newest_and_updates_without_duplicating() {
     let mut records = Vec::new();
-    for i in 0..25 {
+    for i in 0..45 {
         upsert(
             &mut records,
             Record {
@@ -26,11 +26,11 @@ fn retains_twenty_newest_and_updates_without_duplicating() {
             },
         );
     }
-    assert_eq!(records.len(), 20);
+    assert_eq!(records.len(), 40);
     assert_eq!(records[0].id, "5");
     let mut last = records.last().unwrap().clone();
     last.status = "completed".into();
     upsert(&mut records, last);
-    assert_eq!(records.len(), 20);
+    assert_eq!(records.len(), 40);
     assert_eq!(records.last().unwrap().status, "completed");
 }

@@ -23,16 +23,47 @@ const grayRecords = ['below_threshold', 'not_model'].map(reason => ({
   assert.equal(history.passed, 5)
   assert.equal(history.evaluated, 7)
   assert.equal(history.rate, '71.4%')
+  assert.equal(history.grayCount, 3)
+  assert.equal(history.grayRate, '42.9%')
   assert.match(history.cells.at(-1).title, /旧规则/)
   assert.match(history.cells[1].title, /灰测新模型.*不符合参考库中已有模型/)
   assert.match(history.cells[2].title, /灰测新模型.*不像语言模型回答/)
   assert.equal(recentResults(grayRecords).rate, '100.0%')
-  assert.equal(recentResults([{ verdict: 'failed' }, { verdict: 'cancelled' }]).rate, '—')
-  const routedRecords = Array.from({ length: 20 }, () => ({ verdict: 'routed' }))
-  const window = recentResults([{ verdict: 'degraded' }, ...routedRecords])
-  assert.equal(window.passed, 20)
-  assert.equal(window.evaluated, 20)
+  for (const neutral of [[], [{ verdict: 'failed' }, { verdict: 'cancelled' }]]) {
+    const result = recentResults(neutral)
+    assert.equal(result.rate, '—')
+    assert.equal(result.grayRate, '—')
+    assert.equal(result.padding, 40 - neutral.length)
+  }
+}
+
+{
+  const copies = (verdict, count) => Array.from({ length: count }, () => ({ verdict }))
+  const consistent = recentResults(copies('consistent', 20))
+  assert.equal(consistent.padding, 20)
+  assert.equal(consistent.rate, '100.0%')
+  assert.equal(consistent.grayRate, '0.0%')
+
+  const mixed = recentResults([
+    ...copies('consistent', 24),
+    ...copies('degraded', 6),
+    ...copies('routed', 4),
+    ...copies('gray', 4),
+    ...copies('inconclusive', 2),
+  ])
+  assert.equal(mixed.padding, 0)
+  assert.equal(mixed.evaluated, 38)
+  assert.equal(mixed.passed, 32)
+  assert.equal(mixed.grayCount, 8)
+  assert.equal(mixed.rate, '84.2%')
+  assert.equal(mixed.grayRate, '21.1%')
+
+  const window = recentResults([{ verdict: 'degraded' }, ...copies('routed', 40)])
+  assert.equal(window.cells.length, 40)
+  assert.equal(window.passed, 40)
+  assert.equal(window.evaluated, 40)
   assert.equal(window.rate, '100.0%')
+  assert.equal(window.grayRate, '100.0%')
 }
 
 // 阈值附近如实显示，详情与巡检显示相同的序列判断和有效份数。

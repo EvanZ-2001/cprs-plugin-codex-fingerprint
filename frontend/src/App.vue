@@ -167,7 +167,7 @@ const tab = ref('manual')
           </div>
         </ZCard>
         <p class="text-z-xs leading-relaxed text-z-text-tertiary">
-          每账号保留最近 20 次检测。单个库内候选达到 85% 时认定模型。gpt-6-astra 与 gpt-6.1-sol 视为同一模型。检测使用完整 Codex 上下文，每次约 1.4 万输入 Token；关闭页面后已提交任务继续运行，可重新打开停止。
+          每账号保留最近 40 次检测。单个库内候选达到 85% 时认定模型。gpt-6-astra 与 gpt-6.1-sol 视为同一模型。检测使用完整 Codex 上下文，每次约 1.4 万输入 Token；关闭页面后已提交任务继续运行，可重新打开停止。
         </p>
       </div>
       <RecordDetail v-model="detailOpen" :record="detail" />

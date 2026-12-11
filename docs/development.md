@@ -25,7 +25,7 @@ PLUGIN_CLI="$PWD/.tools/bin/cpr-plugin" bash scripts/package
 - `detector`：固定算法、成套参数校验与模型别名归一；金样比较误差上限 1e-9
 - `context` / `model`：完整上下文与指定账号的受管模型流，保留取消、超时和有限重试
 - `jobs`：手动/巡检共用队列、全局六挑战并发及每账号互斥
-- `storage`：宿主私有状态，索引与 gzip 压缩详情分开，精确版本写入；每账号最多二十次
+- `storage`：宿主私有状态，索引与 gzip 压缩详情分开，精确版本写入；每账号最多四十次
 - `api`：管理页面接口与只读账号/分组目录，清空有范围校验
 
 清单声明 `management` 与 `maintenance`，无请求中间件、调度策略或账号修改能力处理器。`maintenance` 提供队列执行与计划到期检查；每次最多消费6个账号，下一次维护取得新的宿主权限快照。不创建自有账号、Key或分组，没有手动任务和已到期计划时不请求模型。
@@ -61,7 +61,7 @@ PLUGIN_CLI="$PWD/.tools/bin/cpr-plugin" bash scripts/package
 
 `GET api/snapshot` 和 `POST api/record` 都返回顶层 `verdict`。新记录带 `rule_version`，旧记录缺省。灰测结果的 `assessment.reason` 为 `below_threshold` 或 `not_model`。原始归因仍保留在 `attribution`。巡检轮次使用 `ruleVersion`，条目保存实际判定、认定模型、原因、概率及有效份数。页面使用后端判定，不从候选排名重新推断结论。
 
-前端对每个账号最近 20 条记录计算通过率。自 v0.5.1 起，`consistent`、`routed` 和 `gray` 计为通过，`degraded` 仅计入分母。旧版 `consistent` 和 `mismatch` 按当时的通过和未通过计入。其他状态不参与计算。
+v0.5.2 的 history schema v2 将 records 数组上限扩至 40，插件迁移时逐键保留 v1 原值。前端在最近 40 条中计算通过率和灰测率，两项共用有效分母。灰测数为 routed 和 gray 的合计。`consistent`、`routed` 和 `gray` 计为通过，`degraded` 仅计入分母。旧版 `consistent` 和 `mismatch` 按当时的通过和未通过计入。其他状态不参与计算。
 
 `POST api/telegram/test` 只读检查 Bot 及目标聊天。轮次的 `canRetry` 控制手动重试入口。重试的正文沿用与发送相同的资格筛选。通知包括降智、路由、中断和恢复一致，灰测只写历史。
 

@@ -10,7 +10,8 @@ pub mod storage;
 pub mod telegram;
 
 use gateway_plugin_sdk::{
-    Manifest,
+    ErrorCode, Manifest, PluginFault,
+    call::host::{StateMigrationChange, StateMigrationResult},
     client::{ComposedPlugin, Empty, PluginBuilder, TypedReply, methods},
 };
 use std::sync::Arc;
@@ -30,6 +31,24 @@ pub fn plugin_with_configuration(
     let management = jobs.clone();
     let worker = jobs;
     PluginBuilder::from_json(include_bytes!("../../plugin.json"))?
+        .on(methods::STATE_MIGRATE, |call| async move {
+            let request = call.request;
+            if request.namespace != "history"
+                || (request.from_schema_version, request.to_schema_version) != (1, 2)
+            {
+                return Err(PluginFault::new(
+                    ErrorCode::Rejected,
+                    "不支持的历史迁移版本",
+                ));
+            }
+            // v2 只扩大数组长度上限，宿主会按新 schema 校验保留的原值。
+            let changes = request
+                .records
+                .into_iter()
+                .map(|record| StateMigrationChange::Keep { key: record.key })
+                .collect();
+            Ok(TypedReply::new(StateMigrationResult { changes }))
+        })?
         .management(api::registration(), move |call| {
             let jobs = management.clone();
             let inspector = management_inspector.clone();

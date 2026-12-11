@@ -1,4 +1,4 @@
-//! 每账号最近二十次检测记录与版本校验持久化
+//! 每账号最近四十次检测记录与版本校验持久化
 use crate::{
     detector::{self, Attribution},
     host,
@@ -280,14 +280,16 @@ pub struct History {
     pub records: Vec<Record>,
 }
 
+const HISTORY_LIMIT: usize = 40;
+
 pub fn upsert(records: &mut Vec<Record>, record: Record) {
     if let Some(index) = records.iter().position(|r| r.id == record.id) {
         records[index] = record;
     } else {
         records.push(record);
     }
-    if records.len() > 20 {
-        records.drain(..records.len() - 20);
+    if records.len() > HISTORY_LIMIT {
+        records.drain(..records.len() - HISTORY_LIMIT);
     }
 }
 

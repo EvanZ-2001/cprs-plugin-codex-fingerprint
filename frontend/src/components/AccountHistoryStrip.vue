@@ -21,7 +21,7 @@ const history = computed(() => recentResults(props.records))
       </div>
     </div>
     <div class="text-z-xs">
-      <span class="text-z-text-secondary" title="（一致＋灰测）÷（一致＋降智＋路由＋灰测），旧记录按当时的一致或不一致计入">通过率</span>
+      <span class="text-z-text-secondary" title="（指纹一致＋路由＋灰测新模型）÷（指纹一致＋降智＋路由＋灰测新模型），旧记录按当时的一致或不一致计入">通过率</span>
       <p class="mt-1 font-semibold tabular-nums">
         {{ history.rate }}<span v-if="history.evaluated" class="ml-1 font-normal text-z-text-secondary">（{{ history.passed }}/{{ history.evaluated }}）</span>
       </p>

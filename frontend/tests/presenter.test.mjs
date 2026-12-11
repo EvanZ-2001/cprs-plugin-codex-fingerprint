@@ -7,7 +7,7 @@ const grayRecords = ['below_threshold', 'not_model'].map(reason => ({
   assessment: { verdict: 'gray', reason },
 }))
 
-// 两种灰测均计为通过，混合历史按各条记录的原规则计数。
+// 路由和两种灰测均计为通过，混合历史按各条记录的原规则计数。
 {
   const records = [
     { verdict: 'consistent', rule_version: 1 },
@@ -20,15 +20,19 @@ const grayRecords = ['below_threshold', 'not_model'].map(reason => ({
     { verdict: 'inconclusive', attribution: { decision: 'not_model' } },
   ]
   const history = recentResults(records)
-  assert.equal(history.passed, 4)
+  assert.equal(history.passed, 5)
   assert.equal(history.evaluated, 7)
-  assert.equal(history.rate, '57.1%')
+  assert.equal(history.rate, '71.4%')
   assert.match(history.cells.at(-1).title, /旧规则/)
   assert.match(history.cells[1].title, /灰测新模型.*不符合参考库中已有模型/)
   assert.match(history.cells[2].title, /灰测新模型.*不像语言模型回答/)
   assert.equal(recentResults(grayRecords).rate, '100.0%')
   assert.equal(recentResults([{ verdict: 'failed' }, { verdict: 'cancelled' }]).rate, '—')
-  assert.equal(recentResults([{ verdict: 'consistent' }, ...Array.from({ length: 20 }, () => ({ verdict: 'routed' }))]).rate, '0.0%')
+  const routedRecords = Array.from({ length: 20 }, () => ({ verdict: 'routed' }))
+  const window = recentResults([{ verdict: 'degraded' }, ...routedRecords])
+  assert.equal(window.passed, 20)
+  assert.equal(window.evaluated, 20)
+  assert.equal(window.rate, '100.0%')
 }
 
 // 阈值附近如实显示，详情与巡检显示相同的序列判断和有效份数。

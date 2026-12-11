@@ -90,8 +90,8 @@ export function recentResults(records: Record[]) {
     const label = [time, record.inspection ? '巡检' : '手动', record.model, verdictLabel(record.verdict), !record.rule_version && '旧规则', recordDescription(record)]
     return { id: record.id, verdict: record.verdict, title: label.filter(Boolean).join(' · '), time }
   })
-  const passed = cells.filter(c => c.verdict === 'consistent' || c.verdict === 'gray').length
-  const evaluated = passed + cells.filter(c => ['degraded', 'routed', 'mismatch'].includes(c.verdict)).length
+  const passed = cells.filter(c => ['consistent', 'routed', 'gray'].includes(c.verdict)).length
+  const evaluated = passed + cells.filter(c => ['degraded', 'mismatch'].includes(c.verdict)).length
   return { cells, padding: 20 - cells.length, passed, evaluated, rate: percent(evaluated ? passed / evaluated : null), latest: cells.at(-1)?.time ?? '尚无检测' }
 }
 

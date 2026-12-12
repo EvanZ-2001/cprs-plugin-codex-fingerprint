@@ -98,11 +98,15 @@ static DETECTOR: LazyLock<Detector> = LazyLock::new(|| {
 
 const REVISION_64: &str = "sha256:9ac93e5e580f5bac887f97a20bfae15d0a3ad08c6372e4b3552fce6708078a80";
 const REVISION_75: &str = "sha256:a55d4bb275b09b630d9deeeac5a119077869a40dc65132ffff0ab87e58b7c9e9";
+const REVISION_82: &str = "sha256:46b98a0851359027e78ae621a21568a718e98ba5475140712630c48d85880b22";
 static IDS_64: LazyLock<Vec<String>> = LazyLock::new(|| {
     serde_json::from_slice(include_bytes!("../../data/model-ids-64.json")).expect("64 模型列表损坏")
 });
 static IDS_75: LazyLock<Vec<String>> = LazyLock::new(|| {
     serde_json::from_slice(include_bytes!("../../data/model-ids-75.json")).expect("75 模型列表损坏")
+});
+static IDS_82: LazyLock<Vec<String>> = LazyLock::new(|| {
+    serde_json::from_slice(include_bytes!("../../data/model-ids-82.json")).expect("82 模型列表损坏")
 });
 
 static REVISION: LazyLock<String> = LazyLock::new(|| {
@@ -128,6 +132,7 @@ pub fn coverage_at(revision_id: &str, model: &str) -> Option<bool> {
     match revision_id {
         REVISION_64 => Some(IDS_64.contains(&model_id(model))),
         REVISION_75 => Some(IDS_75.contains(&model_id(model))),
+        REVISION_82 => Some(IDS_82.contains(&model_id(model))),
         id if id == revision() => Some(covers(model)),
         _ => None,
     }

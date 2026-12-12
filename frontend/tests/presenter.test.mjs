@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { entryDescription, probabilityPercent, recentResults, recordDescription } from '../src/presenter.ts'
+import { entryDescription, probabilityPercent, recentResults, recordDescription, verdictLabel } from '../src/presenter.ts'
 
 const grayRecords = ['below_threshold', 'not_model'].map(reason => ({
   verdict: 'gray',
@@ -7,7 +7,7 @@ const grayRecords = ['below_threshold', 'not_model'].map(reason => ({
   assessment: { verdict: 'gray', reason },
 }))
 
-// 路由和两种灰测均计为通过，混合历史按各条记录的原规则计数。
+// 路由和两种疑似灰测均计为通过，混合历史按各条记录的原规则计数。
 {
   const records = [
     { verdict: 'consistent', rule_version: 1 },
@@ -20,14 +20,15 @@ const grayRecords = ['below_threshold', 'not_model'].map(reason => ({
     { verdict: 'inconclusive', attribution: { decision: 'not_model' } },
   ]
   const history = recentResults(records)
+  assert.equal(verdictLabel('gray'), '疑似灰测新模型')
   assert.equal(history.passed, 5)
   assert.equal(history.evaluated, 7)
   assert.equal(history.rate, '71.4%')
   assert.equal(history.grayCount, 3)
   assert.equal(history.grayRate, '42.9%')
   assert.match(history.cells.at(-1).title, /旧规则/)
-  assert.match(history.cells[1].title, /灰测新模型.*不符合参考库中已有模型/)
-  assert.match(history.cells[2].title, /灰测新模型.*不像语言模型回答/)
+  assert.match(history.cells[1].title, /疑似灰测新模型.*不符合参考库中已有模型/)
+  assert.match(history.cells[2].title, /疑似灰测新模型.*不像语言模型回答/)
   assert.equal(recentResults(grayRecords).rate, '100.0%')
   for (const neutral of [[], [{ verdict: 'failed' }, { verdict: 'cancelled' }]]) {
     const result = recentResults(neutral)

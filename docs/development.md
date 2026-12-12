@@ -55,15 +55,21 @@ PLUGIN_CLI="$PWD/.tools/bin/cpr-plugin" bash scripts/package
 
 升级检测库时同时更新算法、模型列表、挑战、校准与固定金样，并在历史中记录新检测器哈希。不能只添加模型名称或把另一项目的模型库套进现有算法。
 
+## v0.5.4 离线库与对照样例
+
+固定使用 [LM Detector dbd87fd](https://github.com/Ikaleio/lm-detector/tree/dbd87fdc57e20a7f4409e54f24009154968ee680) 的 84 个候选和 3,601 条参考回答。沿用 v0.3.1 的模型字段提取方式和固定挑战。替换检测器前，按原顺序将旧库的 ID 写入 `model-ids-82.json`，在 `coverage_at` 里用旧检测器的 SHA-256 查找。新记录直接保存当次收录标记。模型门槛仍为规则 2，切换参考库不触发历史重新评分或状态迁移。
+
+沿用原有 12 组输入，新增 GPT-6.3 Astra、GPT-6.2 Astra、Muse Ember 1.1 各两组。按上游 `holdout/report/latest.json` 的组内顺序，以样本 ID 和 `selected_attempt` 从 `holdout/samples.jsonl` 取出已接受回答，校验 `text_sha256` 后只保留 `text` 和 `expected_count`。更新 `provenance.json` 后用 Node.js 24 执行 `node scripts/refresh-golden.mjs /path/to/lm-detector`，再用 Rust 测试逐项核对。
+
 ## v0.5.0 离线库、判定和通知
 
 82 模型库固定于 `aa45af3b51486be84e43c47a9c1dda806a1caf36`，校准绑定、金样数值及候选顺序与固定提交一起核验。评分先按每题要求截取数字，记录实际解析数。旧 64、75 模型覆盖信息按记录中的检测器摘要解释。
 
-`GET api/snapshot` 和 `POST api/record` 都返回顶层 `verdict`。新记录带 `rule_version`，旧记录缺省。灰测结果的 `assessment.reason` 为 `below_threshold` 或 `not_model`。原始归因仍保留在 `attribution`。巡检轮次使用 `ruleVersion`，条目保存实际判定、认定模型、原因、概率及有效份数。页面使用后端判定，不从候选排名重新推断结论。
+`GET api/snapshot` 和 `POST api/record` 都返回顶层 `verdict`。新记录带 `rule_version`，旧记录缺省。疑似灰测结果的 `assessment.reason` 为 `below_threshold` 或 `not_model`。原始归因仍保留在 `attribution`。巡检轮次使用 `ruleVersion`，条目保存实际判定、认定模型、原因、概率及有效份数。页面使用后端判定，不从候选排名重新推断结论。
 
-v0.5.2 的 history schema v2 将 records 数组上限扩至 40，插件迁移时逐键保留 v1 原值。前端在最近 40 条中计算通过率和灰测率，两项共用有效分母。灰测数为 routed 和 gray 的合计。`consistent`、`routed` 和 `gray` 计为通过，`degraded` 仅计入分母。旧版 `consistent` 和 `mismatch` 按当时的通过和未通过计入。其他状态不参与计算。
+v0.5.2 的 history schema v2 将 records 数组上限扩至 40，插件迁移时逐键保留 v1 原值。前端在最近 40 条中计算通过率和疑似灰测率，两项共用有效分母。疑似灰测数为 routed 和 gray 的合计。`consistent`、`routed` 和 `gray` 计为通过，`degraded` 仅计入分母。旧版 `consistent` 和 `mismatch` 按当时的通过和未通过计入。其他状态不参与计算。
 
-`POST api/telegram/test` 只读检查 Bot 及目标聊天。轮次的 `canRetry` 控制手动重试入口。重试的正文沿用与发送相同的资格筛选。通知包括降智、路由、中断和恢复一致，灰测只写历史。
+`POST api/telegram/test` 只读检查 Bot 及目标聊天。轮次的 `canRetry` 控制手动重试入口。重试的正文沿用与发送相同的资格筛选。通知包括降智、路由、中断和恢复一致，疑似灰测只写历史。
 
 ## v0.3.1 参考库与历史兼容
 

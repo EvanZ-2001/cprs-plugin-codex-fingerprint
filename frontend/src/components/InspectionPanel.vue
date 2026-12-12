@@ -230,7 +230,7 @@ onBeforeUnmount(() => {
         在「插件管理 → Codex 指纹检测 → 设置」填写 Bot Token、Chat ID、可选话题 ID 和代理。指定代理失败时不会改为直连。
       </p>
       <p class="mt-1 text-z-xs text-z-text-tertiary">
-        每轮汇总降智、路由、巡检中断和恢复一致。灰测结果仅写入历史。
+        每轮汇总降智、路由、巡检中断和恢复一致。疑似灰测结果仅写入历史。
       </p>
       <p v-if="state.telegram.error" class="mt-2 text-z-sm text-z-error">
         {{ state.telegram.error }}

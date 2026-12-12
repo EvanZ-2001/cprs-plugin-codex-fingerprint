@@ -34,7 +34,7 @@ const verdictLabels: { [key: string]: string } = {
   consistent: '指纹一致',
   degraded: '降智',
   routed: '路由',
-  gray: '灰测新模型',
+  gray: '疑似灰测新模型',
   mismatch: '指纹不一致',
   queued: '等待执行',
   running: '正在检测',

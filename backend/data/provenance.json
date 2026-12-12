@@ -1,15 +1,16 @@
 {
   "cpa_commit": "179d6dae48a0f0a735637ea2f373345b91caaca8",
-  "detector_commit": "aa45af3b51486be84e43c47a9c1dda806a1caf36",
+  "detector_commit": "dbd87fdc57e20a7f4409e54f24009154968ee680",
   "modeltrace_reference": "https://github.com/xqy2006/ModelTrace",
   "sha256": {
     "enrollment-suite.json": "18ccae737392254cbe3bc274a01d5adc8f896a64e79d2bacac0d3ac1444f40c9",
-    "shared_detector.bin": "46b98a0851359027e78ae621a21568a718e98ba5475140712630c48d85880b22",
+    "shared_detector.bin": "0dd5c242c23eeda1b936e200faaf665e54fca95e2787065127c005e6dd346236",
     "codex_context.json": "65f976b3a7cb410e50312e5b4096686e5b1fda3e4fa1942ee3974d7cb1e7cd42",
-    "models.json": "7e3ccfb166ba98b40928a16fc014c213b6dd00b579948fb6188cfab1756abb0d",
+    "models.json": "4a9184dc61f5c145e6d619819f169d87ac570de803ce5a198511df1e0dc851ac",
     "codex_environment.txt": "2777fba06d95b6d3a1e55760b3eb3f2928fa9fdb4f48b56be6131368cd531e15",
     "model-ids-64.json": "7688dbf324ba571e7c9bfafda19742bb35c1499c8e86b4853be7e10cb2e58d68",
-    "model-ids-75.json": "d2501aec0c533e7bafecdda3fef04bd5974efc297b06314806a882a6e6840603"
+    "model-ids-75.json": "d2501aec0c533e7bafecdda3fef04bd5974efc297b06314806a882a6e6840603",
+    "model-ids-82.json": "2a916aaf63a84f936b5c67bc6af7cbe63aeb927deada9ef57d762d952295d63d"
   },
-  "source_bank_sha256": "d0d5c8d4c16585c2806dff21b73db9172b8c7e1c1469bbe6bdff5f7d6563aaef"
+  "source_bank_sha256": "b0b76b0c7b192b7e8a3fea3becb1245fd321e0f2c7c5e90215a7861d90690845"
 }

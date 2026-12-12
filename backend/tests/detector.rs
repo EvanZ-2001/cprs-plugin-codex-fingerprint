@@ -106,6 +106,24 @@ fn oversize_replies_keep_the_written_count_but_rank_only_requested_numbers() {
 fn coverage_uses_the_bank_that_created_the_record() {
     let bank64 = "sha256:9ac93e5e580f5bac887f97a20bfae15d0a3ad08c6372e4b3552fce6708078a80";
     let bank75 = "sha256:a55d4bb275b09b630d9deeeac5a119077869a40dc65132ffff0ab87e58b7c9e9";
+    let bank82 = "sha256:46b98a0851359027e78ae621a21568a718e98ba5475140712630c48d85880b22";
+    for name in ["gpt-6.3-astra", "openai/GPT-6.3-ASTRA", "muse-ember-1.1"] {
+        for old in [bank64, bank75, bank82] {
+            assert_eq!(detector::coverage_at(old, name), Some(false));
+        }
+        assert_eq!(
+            detector::coverage_at(detector::revision(), name),
+            Some(true)
+        );
+    }
+    assert!(detector::equivalent(
+        "openai/GPT-6.3-ASTRA",
+        "gpt-6.3-astra"
+    ));
+    for other in ["gpt-6.2-astra", "gpt-6-astra", "gpt-6.1-sol"] {
+        assert!(!detector::equivalent(other, "gpt-6.3-astra"));
+        assert!(!detector::equivalent("gpt-6.3-astra", other));
+    }
     for name in [
         "ergo-1.0",
         "glm-5.4",
@@ -116,6 +134,7 @@ fn coverage_uses_the_bank_that_created_the_record() {
         "swe-2.1",
     ] {
         assert_eq!(detector::coverage_at(bank75, name), Some(false));
+        assert_eq!(detector::coverage_at(bank82, name), Some(true));
         assert_eq!(detector::coverage_at(bank64, name), Some(false));
         assert_eq!(
             detector::coverage_at(detector::revision(), name),
@@ -123,11 +142,13 @@ fn coverage_uses_the_bank_that_created_the_record() {
         );
     }
     for name in ["gpt-6.2-sol", "gpt-6.2-astra", "hy4", "gemini-4-neon"] {
+        assert_eq!(detector::coverage_at(bank82, name), Some(true));
         assert_eq!(detector::coverage_at(bank64, name), Some(false));
         assert_eq!(detector::coverage_at(bank75, name), Some(true));
         assert!(detector::covers(name));
     }
     for name in ["openai/GPT-6.1-SOL", "gpt-6-astra", "deepseek-flash"] {
+        assert_eq!(detector::coverage_at(bank82, name), Some(true));
         assert!(detector::covers(name));
         assert_eq!(detector::coverage_at(bank64, name), Some(true));
         assert_eq!(detector::coverage_at(bank75, name), Some(true));

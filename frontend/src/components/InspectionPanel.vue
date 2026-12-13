@@ -9,6 +9,7 @@ import VerdictLabel from './VerdictLabel.vue'
 
 const props = defineProps<{ snapshot: Snapshot }>()
 const emit = defineEmits<{ detail: [account: string, record: string] }>()
+const previousRules: Record<number, string> = { 1: '85% 门槛', 2: '95% 门槛' }
 const state = ref<InspectionSnapshot>({ plans: [], keyScopes: {}, rounds: [], version: null, telegram: { enabled: false, configured: false, proxyMode: 'direct', error: null } })
 const defaults = (): PlanForm => ({ id: null, name: '', clientKeyId: '', model: '', reasoningEffort: null, intervalHours: 6, concurrency: 1, notify: true })
 const form = ref<PlanForm>(defaults())
@@ -253,7 +254,9 @@ onBeforeUnmount(() => {
         <div class="flex flex-wrap justify-between gap-3">
           <div>
             <p class="font-semibold">
-              {{ r.planName }} · {{ labels[r.status] || r.status }}<span v-if="(r.ruleVersion ?? 0) < 2" class="text-z-xs font-normal text-z-text-secondary">{{ r.ruleVersion === 1 ? '（85% 门槛）' : '（旧规则）' }}</span><span v-if="r.referenceCovered === false"> · 参考库未收录请求模型</span>
+              {{ r.planName }} · {{ labels[r.status] || r.status }}
+              <span v-if="(r.ruleVersion ?? 0) < 3" class="text-z-xs font-normal text-z-text-secondary">（{{ previousRules[r.ruleVersion ?? 0] ?? '旧规则' }}）</span>
+              <span v-if="r.referenceCovered === false"> · 参考库未收录请求模型</span>
             </p><p class="mt-1 text-z-xs text-z-text-secondary">
               {{ format(r.startedAt) }} · {{ r.trigger === 'scheduled' ? '定时' : '立即巡检' }} · 请求思考强度 {{ effortLabel(r.reasoningEffort) }} · {{ r.entries.length }} 个账号 · 通知{{ labels[r.notification.status] || '未发送' }}
             </p>

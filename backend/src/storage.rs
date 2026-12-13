@@ -47,7 +47,7 @@ pub struct Sample {
     pub usage: Usage,
 }
 
-pub const RULE_VERSION: u8 = 2;
+pub const RULE_VERSION: u8 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -104,7 +104,12 @@ impl Assessment {
         if candidate.trim().is_empty() {
             return None;
         }
-        let threshold = if rule_version < 2 { 0.85 } else { 0.95 };
+        // 旧巡检重试通知时沿用当轮门槛，账号历史按当前规则展示。
+        let threshold = match rule_version {
+            0 | 1 => 0.85,
+            2 => 0.95,
+            _ => 0.80,
+        };
         if probability < threshold {
             return Some(Self::gray(GrayReason::BelowThreshold));
         }

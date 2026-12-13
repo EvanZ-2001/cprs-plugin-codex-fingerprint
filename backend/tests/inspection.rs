@@ -1,7 +1,7 @@
 //! 调度边界、结果语义和通知状态机。
 use cprs_plugin_codex_fingerprint::{
     inspection::{advance, classify},
-    storage::{Assessment, GrayReason, Record, Verdict},
+    storage::{Assessment, GrayReason, RULE_VERSION, Record, Verdict},
     telegram::{Config, Delivery, Notification, build_client},
 };
 use serde_json::json;
@@ -31,38 +31,46 @@ fn partial_invalid_and_legacy_records_do_not_become_mismatch() {
 #[test]
 fn calibrated_probability_applies_to_one_candidate_before_model_comparison() {
     for (request, candidate, probability, verdict) in [
-        ("gpt-6.2-sol", "gpt-6.2-sol", 0.85, Verdict::Gray),
-        ("gpt-6.2-sol", "gpt-6.2-sol", 0.90, Verdict::Gray),
-        ("gpt-6.2-sol", "gpt-6.2-sol", 0.94999, Verdict::Gray),
         (
-            "gpt-6.2-sol",
-            "gpt-6.2-sol",
-            0.95_f64.next_down(),
+            "gpt-6.3-astra",
+            "gpt-6.3-astra",
+            0.80_f64.next_down(),
             Verdict::Gray,
         ),
-        ("gpt-6.2-sol", "gpt-6.2-sol", 0.95, Verdict::Consistent),
+        ("gpt-6.3-astra", "gpt-6.3-astra", 0.80, Verdict::Consistent),
         (
-            "gpt-6.2-sol",
-            "gpt-6.2-sol",
-            0.95_f64.next_up(),
+            "gpt-6.3-astra",
+            "gpt-6.3-astra",
+            0.80_f64.next_up(),
             Verdict::Consistent,
         ),
         (
             "gpt-6-astra",
             "openai/GPT-6.1-SOL",
-            0.95001,
+            0.80,
             Verdict::Consistent,
         ),
-        ("gpt-5.6-luna", "gpt-5.6-luna", 0.95, Verdict::Consistent),
-        ("gpt-6-luna", "gpt-6-luna", 0.95, Verdict::Consistent),
-        ("gpt-5.6-luna", "gpt-6-luna", 0.95, Verdict::Degraded),
-        ("gpt-6-luna", "gpt-5.6-luna", 0.95, Verdict::Degraded),
-        ("gpt-6.2-sol", "gpt-6-luna", 0.95, Verdict::Degraded),
-        ("gpt-6-luna", "gpt-6.2-sol", 0.95, Verdict::Routed),
-        ("outside-the-bank", "gpt-6.2-sol", 0.95, Verdict::Routed),
-        ("gpt-6.2-sol", "gpt-6-luna", 0.46, Verdict::Gray),
+        ("gpt-6.1-sol", "gpt-6-astra", 0.80, Verdict::Consistent),
+        ("gpt-5.6-luna", "gpt-5.6-luna", 0.80, Verdict::Consistent),
+        ("gpt-6-luna", "gpt-6-luna", 0.80, Verdict::Consistent),
+        ("gpt-5.6-luna", "gpt-6-luna", 0.80, Verdict::Degraded),
+        ("gpt-6-luna", "gpt-5.6-luna", 0.80, Verdict::Degraded),
+        ("gpt-6.2-sol", "gpt-6-luna", 0.80, Verdict::Degraded),
+        ("gpt-6-luna", "gpt-6.2-sol", 0.80, Verdict::Routed),
+        ("outside-the-bank", "gpt-6.2-sol", 0.80, Verdict::Routed),
+        ("gpt-6.2-sol", "gpt-6-luna", 0.79999, Verdict::Gray),
+        ("gpt-6.3-astra", "gpt-6.2-astra", 0.79999, Verdict::Gray),
+        ("gpt-6.3-astra", "gpt-6.2-astra", 0.80, Verdict::Routed),
+        (
+            "claude-sonnet-5",
+            "claude-sonnet-5",
+            0.80,
+            Verdict::Consistent,
+        ),
     ] {
-        let result = Assessment::from_candidate(request, candidate, Some(probability), 2).unwrap();
+        let result =
+            Assessment::from_candidate(request, candidate, Some(probability), RULE_VERSION)
+                .unwrap();
         assert_eq!(result.verdict, verdict);
         if verdict == Verdict::Gray {
             assert_eq!(result.reason, Some(GrayReason::BelowThreshold));
@@ -72,6 +80,16 @@ fn calibrated_probability_applies_to_one_candidate_before_model_comparison() {
             assert!(result.model.is_some());
         }
     }
+    for (version, threshold) in [(1, 0.85_f64), (2, 0.95), (3, 0.80)] {
+        let verdict = |probability| {
+            Assessment::from_candidate("gpt-6.2-sol", "gpt-6-luna", Some(probability), version)
+                .unwrap()
+                .verdict
+        };
+        assert_eq!(verdict(threshold.next_down()), Verdict::Gray);
+        assert_eq!(verdict(threshold), Verdict::Degraded);
+        assert_eq!(verdict(threshold.next_up()), Verdict::Degraded);
+    }
     for unavailable in [
         None,
         Some(f64::NAN),
@@ -79,7 +97,7 @@ fn calibrated_probability_applies_to_one_candidate_before_model_comparison() {
         Some(-0.1),
         Some(1.01),
     ] {
-        assert!(Assessment::from_candidate("a", "b", unavailable, 2).is_none());
+        assert!(Assessment::from_candidate("a", "b", unavailable, RULE_VERSION).is_none());
     }
 }
 

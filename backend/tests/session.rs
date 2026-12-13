@@ -244,7 +244,7 @@ async fn manual_run_is_pinned_and_persists_after_new_session() {
     assert_eq!(status, 200);
     assert_eq!(record["id"], reloaded["id"]);
     assert_eq!(history[0]["verdict"], reloaded["verdict"]);
-    assert_eq!(history[0]["rule_version"], 2);
+    assert_eq!(history[0]["rule_version"], 3);
     assert_eq!(history[0]["assessment"], reloaded["assessment"]);
     assert_eq!(reloaded["samples"].as_array().unwrap().len(), 3);
     let (status, _) = peer
@@ -692,7 +692,7 @@ async fn uncovered_model_routes_to_a_known_model_with_notifications_disabled_glo
         assert_eq!(round["referenceCovered"], false);
         assert_eq!(round["entries"][0]["status"], "routed");
         assert!(round["entries"][0]["identifiedModel"].is_string());
-        assert_eq!(round["ruleVersion"], 2);
+        assert_eq!(round["ruleVersion"], 3);
         assert_eq!(plan["outcomes"]["test-account"], "mismatch");
         assert_eq!(round["notification"]["status"], "not_needed");
         assert_eq!(round["notification"]["text"], "");
@@ -789,8 +789,13 @@ async fn recent_history_uses_current_threshold_for_versioned_and_unversioned_rec
         .unwrap();
     let row = &mut records[0];
     row["rule_version"] = json!(1);
-    row["assessment"] = json!({"verdict":"consistent","model":"gpt-6-astra"});
-    row["attribution"]["probability"] = json!(0.90);
+    row["assessment"] = json!({"verdict":"gray","reason":"below_threshold"});
+    row["attribution"]["prediction"] = json!("gpt-6-astra");
+    row["attribution"]["probability"] = json!(0.80);
+    let mut previous = row.clone();
+    previous["id"] = json!("previous");
+    previous["rule_version"] = json!(2);
+    previous["attribution"]["probability"] = json!(0.90);
     let mut legacy = row.clone();
     legacy["id"] = json!("old");
     legacy.as_object_mut().unwrap().remove("rule_version");
@@ -798,6 +803,8 @@ async fn recent_history_uses_current_threshold_for_versioned_and_unversioned_rec
     legacy["detector_revision"] =
         json!("sha256:a55d4bb275b09b630d9deeeac5a119077869a40dc65132ffff0ab87e58b7c9e9");
     records.push(legacy);
+    records.push(previous);
+    let original = records.clone();
     let (status, view) = peer
         .api("GET", "api/snapshot", None, |m, p, b| {
             fake.callback(m, p, b)
@@ -805,14 +812,14 @@ async fn recent_history_uses_current_threshold_for_versioned_and_unversioned_rec
         .await;
     assert_eq!(status, 200);
     let restored = &view["accounts"][0]["records"];
+    assert_eq!(restored.as_array().unwrap().len(), 3);
     for record in restored.as_array().unwrap() {
-        assert_eq!(record["assessment"]["reason"], "below_threshold");
-        assert_eq!(record["verdict"], "gray");
-        assert_eq!(record["rule_version"], 2);
+        assert_eq!(record["assessment"]["model"], "gpt-6-astra");
+        assert_eq!(record["verdict"], "consistent");
+        assert_eq!(record["rule_version"], 3);
     }
     let stored = &fake.state["history:test-account"].1["records"];
-    assert_eq!(stored[0]["assessment"]["verdict"], "consistent");
-    assert!(stored[1].get("rule_version").is_none());
+    assert_eq!(stored.as_array().unwrap(), &original);
 }
 
 #[tokio::test]

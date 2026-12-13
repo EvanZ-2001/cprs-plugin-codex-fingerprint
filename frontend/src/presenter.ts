@@ -17,7 +17,7 @@ export function probabilityPercent(value: number | null | undefined) {
   if (value == null || !Number.isFinite(value))
     return '—'
   const percentValue = value * 100
-  const threshold = [85, 95].find(n => value !== n / 100 && percentValue.toFixed(1) === n.toFixed(1))
+  const threshold = [80, 85, 95].find(n => value !== n / 100 && percentValue.toFixed(1) === n.toFixed(1))
   if (threshold !== undefined) {
     const precise = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 5 }).format(percentValue)
     return precise === String(threshold) ? `${value < threshold / 100 ? '<' : '>'}${threshold}%` : `${precise}%`

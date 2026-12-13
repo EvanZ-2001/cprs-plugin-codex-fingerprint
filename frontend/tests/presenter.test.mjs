@@ -69,6 +69,11 @@ const grayRecords = ['below_threshold', 'not_model'].map(reason => ({
 
 // 阈值附近如实显示，详情与巡检显示相同的序列判断和有效份数。
 {
+  assert.equal(probabilityPercent(0.79999), '79.999%')
+  assert.equal(probabilityPercent(0.8), '80.0%')
+  assert.equal(probabilityPercent(0.80001), '80.001%')
+  assert.equal(probabilityPercent(0.8 - Number.EPSILON), '<80%')
+  assert.equal(probabilityPercent(0.8 + Number.EPSILON), '>80%')
   assert.equal(probabilityPercent(0.84999), '84.999%')
   assert.equal(probabilityPercent(0.85), '85.0%')
   assert.equal(probabilityPercent(0.85001), '85.001%')

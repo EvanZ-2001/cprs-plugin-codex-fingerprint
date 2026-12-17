@@ -34,7 +34,15 @@ fn matches_all_reference_scores_and_probabilities() {
     let cases: Vec<Value> = serde_json::from_slice(include_bytes!("detector/golden.json")).unwrap();
     for (index, case) in cases.iter().enumerate() {
         let inputs: Vec<Output> = serde_json::from_value(case["outputs"].clone()).unwrap();
-        let actual = serde_json::to_value(detector::analyze(&inputs).unwrap()).unwrap();
+        let result = detector::analyze(&inputs).unwrap();
+        if result.probability.is_some() {
+            assert_eq!(result.used_outputs, 3);
+            let sum: f64 = result.results.iter().map(|r| r.probability.unwrap()).sum();
+            assert!((sum - 1.0).abs() <= 1e-9);
+        } else {
+            assert!(result.results.iter().all(|r| r.probability.is_none()));
+        }
+        let actual = serde_json::to_value(result).unwrap();
         compare(&actual, &case["expected"], &index.to_string());
     }
 }
@@ -53,6 +61,7 @@ fn astra_and_sol_are_equivalent_in_both_directions() {
 
 #[test]
 fn numeric_validation_keeps_longest_run_and_rejects_short_outputs() {
+    assert!(detector::analyze(&[]).is_err());
     assert_eq!(
         detector::parse_numbers("生成 300 个：1,22,355,0,356,99。完成 4"),
         vec![1, 22, 355, 99]
@@ -107,7 +116,24 @@ fn coverage_uses_the_bank_that_created_the_record() {
     let bank64 = "sha256:9ac93e5e580f5bac887f97a20bfae15d0a3ad08c6372e4b3552fce6708078a80";
     let bank75 = "sha256:a55d4bb275b09b630d9deeeac5a119077869a40dc65132ffff0ab87e58b7c9e9";
     let bank82 = "sha256:46b98a0851359027e78ae621a21568a718e98ba5475140712630c48d85880b22";
+    let bank84 = "sha256:0dd5c242c23eeda1b936e200faaf665e54fca95e2787065127c005e6dd346236";
+    for name in ["openpangu-2.0-flash", "openpangu-2.0-pro"] {
+        assert_eq!(detector::coverage_at(bank84, name), Some(true));
+        assert_eq!(
+            detector::coverage_at(detector::revision(), name),
+            Some(false)
+        );
+    }
+    let flash = "deepseek-v4.1-flash-1214";
+    assert_eq!(detector::coverage_at(bank84, flash), Some(false));
+    assert!(detector::covers(flash));
+    assert!(!detector::equivalent("deepseek-flash", flash));
+    assert!(detector::equivalent(
+        "deepseek-flash",
+        "deepseek-v4.1-flash-1017"
+    ));
     for name in ["gpt-6.3-astra", "openai/GPT-6.3-ASTRA", "muse-ember-1.1"] {
+        assert_eq!(detector::coverage_at(bank84, name), Some(true));
         for old in [bank64, bank75, bank82] {
             assert_eq!(detector::coverage_at(old, name), Some(false));
         }

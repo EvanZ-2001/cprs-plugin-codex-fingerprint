@@ -6,10 +6,10 @@ use super::Sequence;
 use super::features::{hellinger_feature, ordered_block_feature, positional_features};
 
 const POSITIONAL_WEIGHTS: [f64; 4] = [0.6, 0.15, 0.125, 0.125];
-/// 99.5% quantiles over reference three-answer groups; see `SEQUENCE_LIMITS` in `shared/shared-detector.ts`.
+// 与上游含前四重排的检测器使用同一组序列界限，部分回答也适用。
 const AUTOCORRELATION_LIMIT: f64 = -0.23;
 const SMALL_STEP_SHARE_LIMIT: f64 = 0.05;
-const NEARBY_PAIR_SHARE_LIMIT: f64 = 0.07;
+const NEARBY_PAIR_SHARE_LIMIT: f64 = 0.08;
 const NEIGHBOURS: usize = 7;
 
 pub(crate) struct Preprocessing {

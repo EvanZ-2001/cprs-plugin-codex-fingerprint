@@ -2,7 +2,9 @@
 
 在 [Codex Proxy RS](https://github.com/zyycn/codex-proxy-rs) 管理面板中，按账号运行模型数字指纹检测，支持单账号、批量、取消、持久化历史及定时巡检。
 
-指纹流程移植自 [CPA Codex 降智测试插件](https://github.com/haowang02/cpa-plugin-codex-candy-eval)，不包含糖果题或画鹈鹕。插件内置 84 个 LM Detector 候选，v0.5.4 新增 `gpt-6.3-astra` 和 `muse-ember-1.1`。支持跟随执行 Key 分组的定时指纹巡检及 Telegram 通知。检测不会修改账号状态、优先级或分组。
+指纹流程移植自 [CPA Codex 降智测试插件](https://github.com/haowang02/cpa-plugin-codex-candy-eval)，不包含糖果题或画鹈鹕。插件内置 Dubias 的 83 个候选和 3,925 条参考回答，支持跟随执行 Key 分组的定时指纹巡检及 Telegram 通知。检测不会修改账号状态、优先级或分组。
+
+v0.6.0 为 GPT-6 Astra、GPT-6.1 Sol、GPT-6.2 Sol、GPT-6.2 Astra 和 GPT-6.3 Astra 增加了 xhigh、max 参考。各档位共享相应模型的指纹身份。完整三题在初排后对前四个候选重排，再计算全部候选的库内概率。所有模型和档位继续使用 **80%** 认定门槛。
 
 ![独立模拟预览](docs/images/preview-light.png)
 
@@ -93,7 +95,8 @@ Bot Token由宿主敏感字段单独保存、不回显。代理URL是普通配�
 - 参考库只用于识别回答，能直接请求哪些模型取决于执行 Key 的模型目录。升级后仅新检测使用新库，历史保留原来的候选、概率和收录情况。
 - `gpt-6.3-astra` 与 `gpt-6.2-astra` 是独立候选。请求其中一款、另一款排名第一且达到 80% 时显示「路由」。排名第一但未达到 80% 时显示「疑似灰测新模型」。
 - `gpt-6-astra` 与 `gpt-6.1-sol` 双向视为一致，合并候选展示为 **`gpt-6-astra/6.1-sol`**；历史保留实际请求模型
-- 沿用 `deepseek-flash` → `deepseek-v4.1-flash-1017` 的参考库名称映射
+- 新增独立候选 `deepseek-v4.1-flash-1214`。沿用 `deepseek-flash` → `deepseek-v4.1-flash-1017` 的名称映射，若服务商已切换浮动别名，命中 1214 且达标时会提示路由。
+- 新库移除 `openpangu-2.0-pro` 和 `openpangu-2.0-flash`，旧记录保留当次的收录情况。
 - 每账号保留最近 40 次记录，可展开查看挑战、回答、重试次数、耗时和参考库摘要；刷新或插件重启后仍可查看
 - 支持清空当前范围或全部历史，执行前需确认；正在检测的账号不能清空
 
@@ -108,7 +111,7 @@ Bot Token由宿主敏感字段单独保存、不回显。代理URL是普通配�
 ## 开源来源
 
 - [CPA 插件](https://github.com/haowang02/cpa-plugin-codex-candy-eval)：检测交互、上下文、配套数据和兼容规则
-- [LM Fingerpoint Detector](https://github.com/Ikaleio/lm-detector)：数字指纹数学核心、排名、校准及模型库
+- [Dubias（原 LM Detector）](https://github.com/Ikaleio/dubias) 提供数字指纹数学核心、重排、校准及模型库
 - [ModelTrace](https://github.com/xqy2006/ModelTrace)：方法参考；LM Detector 的算法思路及部分原始数据来源
 - [官方插件示例](https://github.com/zyycn/codex-proxy-plugins)与 [Codex Proxy UI](https://github.com/zyycn/codex-proxy-ui)：SDK 接入、打包与页面组件
 

@@ -50,6 +50,28 @@ impl Decoded {
         value.as_array()?.iter().map(|row| self.vec(row)).collect()
     }
 
+    // 每个候选占一行，首项是三题组数，随后是按长度编码的参考答案。
+    pub fn rerank_references(&self, models: usize) -> Option<Vec<Vec<u32>>> {
+        let rows = self.header["rerank"].as_array()?;
+        if rows.len() != models {
+            return None;
+        }
+        let mut references = Vec::with_capacity(models);
+        let mut total = 0_u64;
+        for row in rows {
+            let mut words = Vec::new();
+            for value in self.vec(row)? {
+                if value.fract() != 0.0 || !(1.0..=f64::from(u32::MAX)).contains(&value) {
+                    return None;
+                }
+                words.push(value as u32);
+            }
+            total += u64::from(super::rerank::validate_reference(&words)?);
+            references.push(words);
+        }
+        (self.header["calibration"]["fit_groups"].as_u64()? == total).then_some(references)
+    }
+
     fn rows(&self, value: &Value, rows: usize, columns: usize) -> Option<Vec<Vec<f64>>> {
         let matrix = self.mat(value)?;
         (matrix.len() == rows && matrix.iter().all(|row| row.len() == columns)).then_some(matrix)
@@ -138,5 +160,40 @@ impl Decoded {
                 bias: self.sized(field(positional, "bias"), models)?,
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Decoded;
+    use serde_json::json;
+
+    #[test]
+    fn rerank_requires_complete_triples_and_integer_words() {
+        let mut row = vec![1];
+        for _ in 0..3 {
+            row.push(80);
+            row.extend([42; 80]);
+        }
+        let mut data = Decoded {
+            header: json!({"rerank":[row], "calibration":{"fit_groups":1}}),
+            floats: vec![],
+        };
+        assert_eq!(data.rerank_references(1), Some(vec![row]));
+        assert!(data.rerank_references(2).is_none());
+        for (position, invalid) in [
+            (0, json!(2)),
+            (1, json!(79)),
+            (1, json!(81)),
+            (2, json!(356)),
+            (2, json!(1.5)),
+        ] {
+            let word = &mut data.header["rerank"][0][position];
+            let original = std::mem::replace(word, invalid);
+            assert!(data.rerank_references(1).is_none());
+            data.header["rerank"][0][position] = original;
+        }
+        data.header["rerank"] = json!(null);
+        assert!(data.rerank_references(1).is_none());
     }
 }

@@ -6,7 +6,9 @@
 
 ```sh
 pnpm --dir frontend install --frozen-lockfile
+pnpm --dir frontend test
 pnpm --dir frontend lint
+pnpm --dir frontend typecheck
 pnpm --dir frontend build
 cargo fmt --manifest-path backend/Cargo.toml --check
 cargo clippy --manifest-path backend/Cargo.toml --all-targets --locked -- -D warnings
@@ -54,6 +56,15 @@ PLUGIN_CLI="$PWD/.tools/bin/cpr-plugin" bash scripts/package
 先生成并测试新版本包，再通过宿主安装和切换。不要用不同内容覆盖已发布版本。停用插件可以停止任务并保留历史；需要回退时使用宿主版本切换，不恢复整库覆盖其他业务数据。
 
 升级检测库时同时更新算法、模型列表、挑战、校准与固定金样，并在历史中记录新检测器哈希。不能只添加模型名称或把另一项目的模型库套进现有算法。
+
+## v0.6.0 多档参考与前四重排
+
+固定使用 [Dubias 99c77bc](https://github.com/Ikaleio/dubias/tree/99c77bca4a9e07c9d17b9f3e44fd0c274e3356b7)。保留原有初排和 36 道挑战。重排模块移植自该提交的 `sdk/rust/src/rerank`，与初排共用 `features::positional_features`。Rust 直接读取内嵌的参考三元组，每个线程只缓存参考特征。上游 WebAssembly 仅用于生成 TypeScript 对照结果。
+
+1. 先按原库顺序保存 `model-ids-84.json`，并在 `coverage_at` 登记旧检测器摘要。新库照旧提取 `built_at` 和模型的五个元数据字段，固定 83 个候选、3,925 条回答及 1,285 组重排参考。来源、全文件摘要和校准摘要见 `backend/data/provenance.json`。
+2. 有效回答仍需满足至少 80 个整数和题目要求的 55%。序列检查比较各项中位数。只有一阶自相关大于 −0.23、相邻小步占比大于 5%、间隔一至三位的近邻数对占比大于 8% 同时成立时，才返回 `not_model`。
+3. 普通部分回答只做初排。三份有效回答通过检查后，按稳定排序取前四名，依次加上重排内核返回的修正量，其他分数不变。使用 `calibration.rerank_tau` 对全部候选做温度 softmax。请求型号和推理档位不参与修正。门槛继续用规则 3，无历史重算和状态迁移。
+4. 使用 Node 24 执行 `node scripts/refresh-golden.mjs /path/to/dubias`。先核对提交、库文件、参考摘要和校准绑定。保留原 18 组输入，加入 2 组 1214、6 组 xhigh / max 和 3 组序列边界。用 `cargo test --manifest-path backend/Cargo.toml --locked --test detector` 逐项验证。
 
 ## v0.5.6 全局认定门槛
 

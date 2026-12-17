@@ -2,6 +2,7 @@
 mod codec;
 mod features;
 mod ranker;
+mod rerank;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -56,10 +57,17 @@ pub struct Attribution {
 struct Detector {
     models: serde_json::Value,
     ranker: ranker::Ranker,
-    tau: f64,
+    references: Vec<Vec<u32>>,
+    rerank_tau: f64,
 }
 
 static DETECTOR: LazyLock<Detector> = LazyLock::new(|| {
+    let provenance: serde_json::Value =
+        serde_json::from_slice(include_bytes!("../../data/provenance.json")).expect("来源记录损坏");
+    assert_eq!(
+        revision().strip_prefix("sha256:"),
+        provenance["sha256"]["shared_detector.bin"].as_str()
+    );
     let data =
         codec::decode(include_bytes!("../../data/shared_detector.bin")).expect("固定检测库损坏");
     let models: serde_json::Value =
@@ -68,6 +76,14 @@ static DETECTOR: LazyLock<Detector> = LazyLock::new(|| {
     let entries = models["models"].as_array().expect("模型列表损坏");
     let ids: Vec<_> = entries.iter().map(|m| m["id"].clone()).collect();
     let calibration = &header["calibration"];
+    assert_eq!(
+        header["source_reference_sha256"],
+        provenance["source_reference_sha256"]
+    );
+    assert_eq!(
+        header["calibration_sha256"],
+        provenance["calibration_sha256"]
+    );
     assert_eq!(header["schema"], "shared-detector-v2");
     assert_eq!(header["bank_built_at"], models["built_at"]);
     assert_eq!(header["model_ids"], serde_json::json!(ids));
@@ -87,18 +103,25 @@ static DETECTOR: LazyLock<Detector> = LazyLock::new(|| {
             .zip(counts)
             .all(|(m, n)| m["response_count"].as_f64() == Some(n))
     );
-    let tau = calibration["tau"].as_f64().expect("校准参数损坏");
-    assert!((0.001..=1000.0).contains(&tau));
+    let rerank_tau = calibration["rerank_tau"]
+        .as_f64()
+        .expect("缺少重排校准参数");
+    assert!((0.001..=1000.0).contains(&rerank_tau));
+    let references = data
+        .rerank_references(entries.len())
+        .expect("重排参考组损坏");
     Detector {
         ranker: data.ranker(entries.len()).expect("检测参数损坏"),
         models,
-        tau,
+        references,
+        rerank_tau,
     }
 });
 
 const REVISION_64: &str = "sha256:9ac93e5e580f5bac887f97a20bfae15d0a3ad08c6372e4b3552fce6708078a80";
 const REVISION_75: &str = "sha256:a55d4bb275b09b630d9deeeac5a119077869a40dc65132ffff0ab87e58b7c9e9";
 const REVISION_82: &str = "sha256:46b98a0851359027e78ae621a21568a718e98ba5475140712630c48d85880b22";
+const REVISION_84: &str = "sha256:0dd5c242c23eeda1b936e200faaf665e54fca95e2787065127c005e6dd346236";
 static IDS_64: LazyLock<Vec<String>> = LazyLock::new(|| {
     serde_json::from_slice(include_bytes!("../../data/model-ids-64.json")).expect("64 模型列表损坏")
 });
@@ -107,6 +130,9 @@ static IDS_75: LazyLock<Vec<String>> = LazyLock::new(|| {
 });
 static IDS_82: LazyLock<Vec<String>> = LazyLock::new(|| {
     serde_json::from_slice(include_bytes!("../../data/model-ids-82.json")).expect("82 模型列表损坏")
+});
+static IDS_84: LazyLock<Vec<String>> = LazyLock::new(|| {
+    serde_json::from_slice(include_bytes!("../../data/model-ids-84.json")).expect("84 模型列表损坏")
 });
 
 static REVISION: LazyLock<String> = LazyLock::new(|| {
@@ -133,6 +159,7 @@ pub fn coverage_at(revision_id: &str, model: &str) -> Option<bool> {
         REVISION_64 => Some(IDS_64.contains(&model_id(model))),
         REVISION_75 => Some(IDS_75.contains(&model_id(model))),
         REVISION_82 => Some(IDS_82.contains(&model_id(model))),
+        REVISION_84 => Some(IDS_84.contains(&model_id(model))),
         id if id == revision() => Some(covers(model)),
         _ => None,
     }
@@ -212,11 +239,14 @@ pub fn analyze(outputs: &[Output]) -> Result<Attribution, &'static str> {
         return Ok(result);
     }
     let detector = &*DETECTOR;
-    let scores = detector.ranker.rank(&accepted).ok_or("无法计算指纹排名")?;
-    let probabilities = (accepted.len() == 3).then(|| ranker::calibrate(&scores, detector.tau));
-    if probabilities.is_none() {
+    let mut scores = detector.ranker.rank(&accepted).ok_or("无法计算指纹排名")?;
+    let probabilities = if accepted.len() == 3 {
+        rerank::apply(&mut scores, &accepted, &detector.references).ok_or("无法重排指纹候选")?;
+        Some(ranker::calibrate(&scores, detector.rerank_tau))
+    } else {
         result.decision = "partial".into();
-    }
+        None
+    };
     result.results = detector.models["models"]
         .as_array()
         .expect("固定模型列表")

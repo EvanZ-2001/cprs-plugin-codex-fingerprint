@@ -677,6 +677,8 @@ async fn uncovered_model_routes_to_a_known_model_with_notifications_disabled_glo
     })), |m,p,b| fake.callback(m,p,b)).await;
     assert_eq!(status, 200);
     let id = plan["id"].as_str().unwrap();
+    fake.state.get_mut("inspections:catalog").unwrap().1["plans"][0]["outcomes"] =
+        json!({"test-account":"degraded"});
     for n in 1..=2 {
         assert_eq!(plan_action(&mut peer, &mut fake, id, "run").await.0, 200);
         maintain(&mut peer, &mut fake).await;
@@ -691,9 +693,11 @@ async fn uncovered_model_routes_to_a_known_model_with_notifications_disabled_glo
         let round = &fake.state[&format!("rounds:{rid}")].1;
         assert_eq!(round["referenceCovered"], false);
         assert_eq!(round["entries"][0]["status"], "routed");
+        assert_eq!(round["entries"][0]["recovered"], false);
+        assert!(round["entries"][0].get("recoveredFrom").is_none());
         assert!(round["entries"][0]["identifiedModel"].is_string());
         assert_eq!(round["ruleVersion"], 3);
-        assert_eq!(plan["outcomes"]["test-account"], "mismatch");
+        assert_eq!(plan["outcomes"], json!({}));
         assert_eq!(round["notification"]["status"], "not_needed");
         assert_eq!(round["notification"]["text"], "");
         assert_eq!(fake.executions, n * 3);
@@ -842,11 +846,13 @@ async fn legacy_pending_messages_and_retries_are_filtered_by_original_evidence()
     };
     let mixed = vec![
         entry("luna", "gpt-6-luna", 0.85, "mismatch", false),
+        entry("back", "gpt-6-luna", 0.95, "mismatch", false),
         entry("route", "gpt-6.2-sol", 0.96, "mismatch", false),
         entry("low", "gpt-6-luna", 0.84999, "mismatch", false),
         entry("unknown", "invalid/unknown", 1.0, "mismatch", false),
     ];
     let recovery = vec![
+        entry("back", "gpt-6-astra/6.1-sol", 0.96, "consistent", true),
         entry("route", "gpt-6-astra/6.1-sol", 0.86, "consistent", true),
         entry("low", "gpt-6-astra/6.1-sol", 0.99, "consistent", true),
     ];
@@ -884,25 +890,22 @@ async fn legacy_pending_messages_and_retries_are_filtered_by_original_evidence()
     assert_eq!(snapshot["rounds"][0]["canRetry"], false);
     let archived = &fake.state["rounds:versioned"].1;
     assert_eq!(archived["entries"][0]["status"], "routed");
-    assert!(
-        archived["notification"]["text"]
-            .as_str()
-            .unwrap()
-            .contains("90.0%")
-    );
+    assert_eq!(archived["notification"]["status"], "not_needed");
+    assert_eq!(archived["notification"]["text"], "");
     let text = fake.state["rounds:mixed"].1["notification"]["text"]
         .as_str()
         .unwrap();
     assert!(text.contains("降智 · gpt-6.1-sol → gpt-6-luna（85.0%）"));
-    assert!(text.contains("路由到 gpt-6.2-sol"));
+    assert!(!text.contains("route") && !text.contains("gpt-6.2-sol"));
     assert!(!text.contains("low") && !text.contains("unknown"));
     let text = fake.state["rounds:recovery"].1["notification"]["text"]
         .as_str()
         .unwrap();
-    assert!(text.contains("route：恢复一致"));
+    assert!(text.contains("back：恢复一致"));
+    assert!(!text.contains("route"));
     assert!(!text.contains("low"));
     let outcomes = &fake.state["inspections:catalog"].1["plans"][0]["outcomes"];
-    assert_eq!(outcomes, &json!({"luna":"mismatch"}));
+    assert_eq!(outcomes, &json!({"luna":"degraded"}));
 
     let retry_body =
         |version, rid| json!({"id":id,"action":"retry","expectedVersion":version,"roundId":rid});
@@ -931,6 +934,115 @@ async fn legacy_pending_messages_and_retries_are_filtered_by_original_evidence()
     assert_eq!(notification["attempts"], 1);
     assert_eq!(notification["status"], "failed");
     assert!(notification["text"].as_str().unwrap().contains("降智"));
+    assert!(!notification["text"].as_str().unwrap().contains("route"));
+    assert_eq!(fake.executions, 0);
+}
+
+#[tokio::test]
+async fn versioned_baselines_and_retries_require_evidence_of_degradation() {
+    let mut fake = FakeHost::default();
+    let mut peer = Peer::start().await;
+    let id = create_plan(&mut peer, &mut fake).await;
+    drop(peer);
+
+    let plan = &mut fake.state.get_mut("inspections:catalog").unwrap().1["plans"][0];
+    plan["notify"] = json!(true);
+    plan["outcomes"] = json!({
+        "luna":"mismatch", "route":"mismatch", "lost":"mismatch", "other":"mismatch",
+        "known":"degraded", "explicit":"routed", "low":"mismatch"
+    });
+    plan["rounds"] = json!(["first", "other", "route", "recovery", "saved"]);
+    let entry = |name: &str, model: &str, status: &str| {
+        json!({
+            "accountId":name,"name":name,"recordId":name,"status":status,
+            "identifiedModel":model,"probability":0.90,"recovered":status=="consistent"
+        })
+    };
+    let first =
+        ["luna", "route", "back", "reset"].map(|name| entry(name, "gpt-6-luna", "degraded"));
+    let mut saved = entry("expired", "gpt-6-astra", "consistent");
+    saved["recoveredFrom"] = json!("degraded");
+    for (rid, entries, delivery) in [
+        ("first", json!(first), "sent"),
+        (
+            "other",
+            json!([entry("other", "gpt-6-luna", "degraded")]),
+            "sent",
+        ),
+        (
+            "route",
+            json!([
+                entry("route", "gpt-6.2-sol", "routed"),
+                entry("low", "gpt-6-luna", "gray")
+            ]),
+            "sending",
+        ),
+        (
+            "recovery",
+            json!([
+                entry("route", "gpt-6-astra", "consistent"),
+                entry("back", "gpt-6-astra", "consistent"),
+                entry("lost", "gpt-6-astra", "consistent")
+            ]),
+            "pending",
+        ),
+        ("saved", json!([saved]), "failed"),
+    ] {
+        let mut round = json!({
+            "id":rid,"planId":id,"planName":"history","model":"gpt-6.1-sol","ruleVersion":3,
+            "trigger":"manual","startedAt":1,"finishedAt":2,"status":"completed","groupIds":[],
+            "entries":entries,"notification":{"status":delivery,"attempts":1,
+                "next_at":9999999999i64,"error":null,"text":"old"}
+        });
+        if rid == "route" {
+            round["ruleVersion"] = json!(2);
+            round["entries"][0]["probability"] = json!(0.95);
+        }
+        if rid == "other" {
+            round["reasoningEffort"] = json!("max");
+        }
+        fake.state.insert(format!("rounds:{rid}"), (1, round));
+    }
+    let mut peer = Peer::configured(
+        json!({"telegramEnabled":true,"telegramChatId":"1","telegramBotToken":"bad token"}),
+    )
+    .await;
+    let (status, snapshot) = peer
+        .api("GET", "api/inspection", None, |m, p, b| {
+            fake.callback(m, p, b)
+        })
+        .await;
+    assert_eq!(status, 200, "{snapshot}");
+    let rounds = snapshot["rounds"].as_array().unwrap();
+    let find = |id: &str| rounds.iter().find(|r| r["id"] == id).unwrap();
+    assert_eq!(find("route")["notification"]["status"], "unknown");
+    assert_eq!(find("route")["canRetry"], false);
+    assert_eq!(find("saved")["canRetry"], true);
+    assert_eq!(fake.state["rounds:first"].1["notification"]["text"], "old");
+    let text = fake.state["rounds:recovery"].1["notification"]["text"]
+        .as_str()
+        .unwrap();
+    assert!(text.contains("back：恢复一致"));
+    assert!(!text.contains("route") && !text.contains("lost"));
+    assert_eq!(
+        fake.state["inspections:catalog"].1["plans"][0]["outcomes"],
+        json!({"luna":"degraded","known":"degraded"})
+    );
+    for (rid, expected) in [("route", 400), ("saved", 200)] {
+        let retry = json!({"id":id,"action":"retry","expectedVersion":fake.state["inspections:catalog"].0,"roundId":rid});
+        let (status, _) = peer
+            .api("POST", "api/inspection/action", Some(retry), |m, p, b| {
+                fake.callback(m, p, b)
+            })
+            .await;
+        assert_eq!(status, expected);
+    }
+    assert!(
+        fake.state["rounds:saved"].1["notification"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("expired：恢复一致")
+    );
     assert_eq!(fake.executions, 0);
 }
 

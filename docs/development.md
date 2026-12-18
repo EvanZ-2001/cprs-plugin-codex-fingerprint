@@ -57,6 +57,14 @@ PLUGIN_CLI="$PWD/.tools/bin/cpr-plugin" bash scripts/package
 
 升级检测库时同时更新算法、模型列表、挑战、校准与固定金样，并在历史中记录新检测器哈希。不能只添加模型名称或把另一项目的模型库套进现有算法。
 
+## v0.6.1 巡检异常和恢复
+
+每个计划按账号保存最近的明确结果。降智写入 `degraded`，路由移除该账号的基线，一致写入 `consistent`。仅降智后的首次一致记录 `recovered=true` 和 `recoveredFrom=degraded`，使恢复通知在前序证据超出 20 轮后仍可重试。疑似灰测、样本不足和普通失败保留基线。更换执行 Key、模型或思考强度时清空基线。
+
+初始化时，即使已有 `outcomeRuleVersion`，也要按同计划、同账号、同模型和同档位的当轮门槛核实旧 `mismatch`。仅保留最后明确为降智的异常，清除旧路由及依据不足的标记。已清空的基线不会从历史重建。旧恢复行没有来源字段时也要核实，证据已过期时可能少一次恢复提醒。
+
+初始化待发消息、发送、自动和手动重试以及 `canRetry` 共用筛选规则。路由和仅由路由引起的恢复不进入摘要，空摘要改为 `not_needed`。保留中断提醒、既有判定及已投递结果。回切 v0.6.0 后新轮次重新遵循旧通知规则。
+
 ## v0.6.0 多档参考与前四重排
 
 固定使用 [Dubias 99c77bc](https://github.com/Ikaleio/dubias/tree/99c77bca4a9e07c9d17b9f3e44fd0c274e3356b7)。保留原有初排和 36 道挑战。重排模块移植自该提交的 `sdk/rust/src/rerank`，与初排共用 `features::positional_features`。Rust 直接读取内嵌的参考三元组，每个线程只缓存参考特征。上游 WebAssembly 仅用于生成 TypeScript 对照结果。

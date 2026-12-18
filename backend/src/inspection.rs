@@ -41,7 +41,7 @@ pub struct Plan {
     pub active_round: Option<String>,
     pub rounds: Vec<String>,
     pub outcomes: BTreeMap<String, String>,
-    // 每个值继续使用旧包认识的 consistent/mismatch，按计划记录该基线的判定版本。
+    // 判定规则版本与通知策略独立，旧版带版本的基线也可能使用 mismatch。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome_rule_version: Option<u8>,
 }
@@ -83,6 +83,8 @@ pub struct Entry {
     pub probability: Option<f64>,
     pub error: Option<String>,
     pub recovered: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovered_from: Option<Verdict>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<GrayReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -151,7 +153,8 @@ impl Inspector {
             if p.enabled && p.next_at <= now {
                 p.next_at = advance(p.next_at, now, p.interval_hours);
             }
-            let mut evidence = BTreeMap::new();
+            let has_mismatch = p.outcomes.values().any(|value| value == "mismatch");
+            let mut evidence = HashSet::new();
             for id in &p.rounds {
                 let (mut r, rv): (Round, _) = storage::json_load(h, "rounds", id).await?;
                 if r.id.is_empty() {
@@ -192,20 +195,24 @@ impl Inspector {
                 if changed {
                     storage::json_put(h, "rounds", id, &r, rv).await?;
                 }
-                if p.outcome_rule_version.is_none()
+                if has_mismatch
+                    && r.plan_id == p.id
                     && r.model == p.model
                     && r.reasoning_effort == p.reasoning_effort
                 {
                     r.track_abnormal(&mut evidence);
                 }
             }
-            if p.outcome_rule_version.is_none() {
-                // 只迁移有达标依据的旧 mismatch，新版基线可跨越最近 20 轮的保留上限。
-                p.outcomes.retain(|account, value| {
-                    value != "mismatch" || evidence.get(account) == Some(&true)
-                });
-                p.outcome_rule_version = Some(RULE_VERSION);
-            }
+            // 仅核实仍存在的旧基线，避免从历史复活已经清除的状态。
+            p.outcomes.retain(|account, value| match value.as_str() {
+                "mismatch" if evidence.contains(account) => {
+                    *value = "degraded".into();
+                    true
+                }
+                "mismatch" | "routed" => false,
+                _ => true,
+            });
+            p.outcome_rule_version.get_or_insert(RULE_VERSION);
             p.active_round = None;
         }
         if !c.plans.is_empty() {
@@ -483,6 +490,7 @@ impl Inspector {
                 probability: None,
                 error: None,
                 recovered: false,
+                recovered_from: None,
                 reason: None,
                 identified_model: None,
                 used_outputs: None,
@@ -597,9 +605,10 @@ impl Inspector {
                         e.error = Some("记录缺失，本轮未自动重跑".into());
                     }
                     e.recovered = e.status == "consistent"
-                        && p.outcomes.get(&e.account_id).is_some_and(|s| {
-                            matches!(s.as_str(), "mismatch" | "degraded" | "routed")
-                        });
+                        && p.outcomes
+                            .get(&e.account_id)
+                            .is_some_and(|s| s == "degraded");
+                    e.recovered_from = e.recovered.then_some(Verdict::Degraded);
                 }
                 if !pending {
                     r.status = if r.status == "stopping" {
@@ -616,14 +625,14 @@ impl Inspector {
                         .collect::<HashSet<_>>();
                     p.outcomes.retain(|id, _| current.contains(id));
                     for e in &r.entries {
-                        if matches!(e.status.as_str(), "consistent" | "degraded" | "routed") {
-                            // 旧包回切后可继续识别上次明确的不一致。
-                            let outcome = if e.status == "consistent" {
-                                "consistent"
-                            } else {
-                                "mismatch"
-                            };
-                            p.outcomes.insert(e.account_id.clone(), outcome.into());
+                        match e.status.as_str() {
+                            "consistent" | "degraded" => {
+                                p.outcomes.insert(e.account_id.clone(), e.status.clone());
+                            }
+                            "routed" => {
+                                p.outcomes.remove(&e.account_id);
+                            }
+                            _ => {}
                         }
                     }
                     r.notification = self.notification(h, p, &r).await?;
@@ -736,12 +745,18 @@ impl Inspector {
         if !p.notify || !self.telegram.enabled() {
             return Ok(None);
         }
-        // 旧版恢复标记来自无概率门槛的判断；用可查的旧轮次确认此前的异常。
-        let mut previous = BTreeMap::new();
-        if r.rule_version.is_none() && r.entries.iter().any(|e| e.recovered) {
+        // 旧版即使带有判定版本，恢复也可能来自路由。只认同一计划中可核实的降智。
+        let mut previous = HashSet::new();
+        if r.entries
+            .iter()
+            .any(|e| e.recovered && e.recovered_from.is_none())
+        {
             for id in p.rounds.iter().take_while(|id| **id != r.id) {
                 let (prior, _): (Round, _) = storage::json_load(h, "rounds", id).await?;
-                if prior.model == r.model && prior.reasoning_effort == r.reasoning_effort {
+                if prior.plan_id == p.id
+                    && prior.model == r.model
+                    && prior.reasoning_effort == r.reasoning_effort
+                {
                     prior.track_abnormal(&mut previous);
                 }
             }
@@ -865,20 +880,24 @@ impl Round {
         )
     }
 
-    fn track_abnormal(&self, outcomes: &mut BTreeMap<String, bool>) {
+    fn track_abnormal(&self, degraded: &mut HashSet<String>) {
         for e in &self.entries {
-            if let Some(result) = self.scored_entry(e) {
-                let abnormal = match result.verdict {
-                    Verdict::Consistent => false,
-                    Verdict::Degraded | Verdict::Routed => true,
-                    Verdict::Gray => continue,
-                };
-                outcomes.insert(e.account_id.clone(), abnormal);
+            let Some(result) = self.scored_entry(e) else {
+                continue;
+            };
+            match result.verdict {
+                Verdict::Degraded => {
+                    degraded.insert(e.account_id.clone());
+                }
+                Verdict::Consistent | Verdict::Routed => {
+                    degraded.remove(&e.account_id);
+                }
+                Verdict::Gray => {}
             }
         }
     }
 
-    fn alert_summary(&self, prior: &BTreeMap<String, bool>) -> Option<String> {
+    fn alert_summary(&self, prior: &HashSet<String>) -> Option<String> {
         let mut text = format!(
             "指纹巡检 · {}\n请求模型：{}\n时间：{} UTC\n轮次：{}\n",
             self.plan_name,
@@ -905,13 +924,12 @@ impl Round {
                     Verdict::Degraded => {
                         format!("降智 · {} → {model}（{percent:.1}%）", self.model)
                     }
-                    Verdict::Routed => {
-                        format!("路由到 {model} · 请求 {}（{percent:.1}%）", self.model)
-                    }
                     Verdict::Consistent
                         if e.recovered
-                            && (self.rule_version.is_some()
-                                || prior.get(&e.account_id) == Some(&true)) =>
+                            && e.recovered_from.map_or_else(
+                                || prior.contains(&e.account_id),
+                                |source| source == Verdict::Degraded,
+                            ) =>
                     {
                         format!("恢复一致 · {model}（{percent:.1}%）")
                     }

@@ -164,7 +164,7 @@ onBeforeUnmount(() => {
               每账号并发
             </p><ZSelect v-model="form.concurrency" :options="[1, 2, 3].map(value => ({ value, label: `${value}` }))" aria-label="巡检每账号并发" />
           </div>
-          <ZCheckbox v-model="form.notify" label="巡检降智、路由、中断或恢复一致时通知" />
+          <ZCheckbox v-model="form.notify" label="降智、降智后恢复一致或巡检中断时通知" />
         </div>
         <p class="text-z-sm text-z-text-secondary">
           当前分组：{{ groupNames(groups) }} · 目录内 {{ targetCount }} 个启用账号，实际执行以 Key 权限为准。
@@ -231,7 +231,7 @@ onBeforeUnmount(() => {
         在「插件管理 → Codex 指纹检测 → 设置」填写 Bot Token、Chat ID、可选话题 ID 和代理。指定代理失败时不会改为直连。
       </p>
       <p class="mt-1 text-z-xs text-z-text-tertiary">
-        每轮汇总降智、路由、巡检中断和恢复一致。疑似灰测结果仅写入历史。
+        只有降智视为异常，每次降智和首次恢复一致时通知。路由会静默结束异常，之后恢复一致也不通知。疑似灰测结果仅写入历史。巡检中断仍会通知。
       </p>
       <p v-if="state.telegram.error" class="mt-2 text-z-sm text-z-error">
         {{ state.telegram.error }}

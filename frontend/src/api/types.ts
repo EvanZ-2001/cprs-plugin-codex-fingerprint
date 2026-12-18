@@ -31,7 +31,7 @@ export interface InspectionPlan {
   rounds: string[]
   outcomes: { [key: string]: string }
 }
-export interface InspectionEntry { reason?: GrayReason, identifiedModel?: string, usedOutputs?: number, accountId: string, name: string, recordId: string, status: string, prediction: string | null, probability: number | null, error: string | null, recovered: boolean }
+export interface InspectionEntry { reason?: GrayReason, identifiedModel?: string, usedOutputs?: number, accountId: string, name: string, recordId: string, status: string, prediction: string | null, probability: number | null, error: string | null, recovered: boolean, recoveredFrom?: 'degraded' }
 export interface InspectionRound {
   ruleVersion?: number
   canRetry: boolean

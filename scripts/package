@@ -6,6 +6,11 @@ plugin_cli=${PLUGIN_CLI:-cpr-plugin}
 pnpm --dir "$project_dir/frontend" install --frozen-lockfile
 pnpm --dir "$project_dir/frontend" build
 cargo build --manifest-path "$project_dir/backend/Cargo.toml" --release --locked --target "$target"
+mkdir -p "$project_dir/dist"
+staging=$(mktemp -d "$project_dir/dist/.package.XXXXXXXX")
+trap 'rm -rf -- "$staging"' EXIT
 "$plugin_cli" package --manifest "$project_dir/plugin.json" \
   --binary "$project_dir/backend/target/$target/release/cprs-plugin-codex-fingerprint" \
-  --target "$target" --resource-map web=frontend/dist --output-dir "$project_dir/dist"
+  --target "$target" --resource-map web=frontend/dist --output-dir "$staging"
+python3 "$project_dir/scripts/verify-package.py" --target "$target" --directory "$staging"
+mv "$staging"/*.tar.gz "$staging"/*.tar.gz.sha256 "$project_dir/dist/"

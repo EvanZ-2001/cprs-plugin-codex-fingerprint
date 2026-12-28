@@ -8,24 +8,30 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
-fn normalized(groups: &[Rc<Features>], block: usize) -> Matrix {
+fn normalized(groups: &[Rc<Features>], block: usize, weights: &[f64]) -> Matrix {
     let rows = groups[0][block].len();
     let width = groups[0][block][0].len();
     let training = &groups[..groups.len() - 1];
-    let count = (training.len() * rows) as f64;
+    let count = weights.iter().sum::<f64>() * rows as f64;
+    let samples = || {
+        training
+            .iter()
+            .zip(weights)
+            .flat_map(|(group, &weight)| group[block].iter().map(move |row| (row, weight)))
+    };
     let mut mean = vec![0.; width];
     let mut scale = vec![0.; width];
-    for row in training.iter().flat_map(|g| &g[block]) {
+    for (row, weight) in samples() {
         for (m, x) in mean.iter_mut().zip(row) {
-            *m += x
+            *m += weight * x
         }
     }
     for m in &mut mean {
         *m /= count
     }
-    for row in training.iter().flat_map(|g| &g[block]) {
+    for (row, weight) in samples() {
         for ((s, x), m) in scale.iter_mut().zip(row).zip(&mean) {
-            *s += (x - m).powi(2)
+            *s += weight * (x - m).powi(2)
         }
     }
     for s in &mut scale {
@@ -51,18 +57,18 @@ fn normalized(groups: &[Rc<Features>], block: usize) -> Matrix {
         .collect()
 }
 
-fn gram(groups: &[Rc<Features>]) -> Matrix {
+fn gram(groups: &[Rc<Features>], weights: &[f64]) -> Matrix {
     let n = groups.len();
     let mut prior = vec![vec![0.; n]; n];
     let mut local = prior.clone();
-    for block in 0..17 {
-        // Four positional blocks plus recurrence, seven context blocks and five local blocks.
+    // 前五块为位置与复现，10–14 为局部特征，其余十块包含三种序列转移
+    for block in 0..20 {
         let (matrix, weight) = match block {
             0..=4 => (&mut prior, 0.6 * [0.48, 0.12, 0.1, 0.1, 0.2][block]),
             10..=14 => (&mut local, 0.2),
-            _ => (&mut prior, 0.4 / 7.),
+            _ => (&mut prior, 0.4 / 10.),
         };
-        let pooled = normalized(groups, block);
+        let pooled = normalized(groups, block, weights);
         for i in 0..n {
             for j in 0..=i {
                 matrix[i][j] += weight * dot(&pooled[i], &pooled[j])
@@ -105,12 +111,12 @@ fn solve(a: &mut Matrix, b: &mut Vector) -> Option<()> {
 }
 
 pub(super) fn adjust(groups: &[Rc<Features>], counts: &[usize]) -> Vector {
-    let mut k = gram(groups);
     let n = groups.len() - 1;
     let weights: Vector = counts
         .iter()
         .flat_map(|&c| std::iter::repeat_n(1. / c as f64, c))
         .collect();
+    let mut k = gram(groups, &weights);
     let centers = series(n + 1, |i| dot(&k[i][..n], &weights) / counts.len() as f64);
     let grand = dot(&centers[..n], &weights) / counts.len() as f64;
     let s = series(n, |i| weights[i].sqrt());

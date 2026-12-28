@@ -2,7 +2,7 @@
 
 ## 构建
 
-准备 Rust 1.99.1、Node.js 24、pnpm 12.6.0。Rust SDK 和前端依赖由锁文件固定，独立构建不需要修改宿主源码。
+准备 Rust 1.99.1、Node.js 24、pnpm 12.6.0、Python 3.11 或更新版本。Rust SDK 和前端依赖由锁文件固定，独立构建不需要修改宿主源码。
 
 ```sh
 pnpm --dir frontend install --frozen-lockfile
@@ -14,11 +14,11 @@ cargo fmt --manifest-path backend/Cargo.toml --check
 cargo clippy --manifest-path backend/Cargo.toml --all-targets --locked -- -D warnings
 cargo test --manifest-path backend/Cargo.toml --locked
 cargo install --locked --git https://github.com/zyycn/codex-proxy-rs.git \
-  --rev 7a32c6cec206939d6ecf97ea5d29fc1fdbeec3cf codex-proxy-plugin-cli --root .tools
+  --rev "$(python3 scripts/verify-package.py --sdk-rev)" codex-proxy-plugin-cli --root .tools
 PLUGIN_CLI="$PWD/.tools/bin/cpr-plugin" bash scripts/package
 ```
 
-输出在 `dist/`。资源受限时设置 `CARGO_BUILD_JOBS=1`。Linux 发布包要求 glibc 2.34 或更新；运行平台与包清单必须匹配。
+输出在 `dist/`。打包前用锁文件复核 `gateway-plugin-sdk` 与 CLI 的固定提交。打包器写入协议号，脚本核对 RPC v9、插件标识、版本、目标平台、程序与 Web 资源摘要后再移入输出目录。仍须在目标宿主实测握手与页面。资源受限时设置 `CARGO_BUILD_JOBS=1`。Linux 发布包要求 glibc 2.34 或更新；运行平台与包清单必须匹配。
 
 `pnpm --dir frontend dev` 提供有明确标记的模拟预览，不调用真实账号。`?theme=dark` 切换模拟深色主题。生产页面使用宿主桥与主题，构建产物不包含模拟数据。
 
@@ -53,9 +53,16 @@ PLUGIN_CLI="$PWD/.tools/bin/cpr-plugin" bash scripts/package
 
 ## 更新与回退
 
-先生成并测试新版本包，再通过宿主安装和切换。不要用不同内容覆盖已发布版本。停用插件可以停止任务并保留历史；需要回退时使用宿主版本切换，不恢复整库覆盖其他业务数据。
+先生成并测试新版本包，再通过宿主安装和切换。不要用不同内容覆盖已发布版本。停用插件可以停止任务并保留历史。回切前确认目标包仍支持宿主协议和四个状态命名空间。CPRS 3.70.0 无法加载使用 RPC v7 的 v0.6.1。没有兼容旧包时保留原实例并停用，改用经过验证的修复包。
 
 升级检测库时同时更新算法、模型列表、挑战、校准与固定金样，并在历史中记录新检测器哈希。不能只添加模型名称或把另一项目的模型库套进现有算法。
+
+## v0.7.0 通信协议与离线评分
+
+- CPRS 3.70.0 只接受 RPC v9。沿用清单 v2、管理 v2 和维护 v1，使用 SDK 的 `PluginSession` 处理握手、帧、取消和流控。管理预算 120 秒，维护预算 7,200 秒。管理目录经宿主的 `dispatch_http` 分页读取，逐段接收，单页累计上限为 1 MiB。
+- 固定 [Dubias faad7e4](https://github.com/Ikaleio/dubias/tree/faad7e4c3a79715b81864e075ca0a0aa17c3681a) 的 Rust 重排算法和同提交数据。按旧库顺序保存 `model-ids-83.json`。从新 `unified_bank.json` 提取 `built_at` 和原序五字段，核验 90 个身份、4,357 条回答和 1,429 组重排参考。旧记录仍按原摘要解释覆盖情况。
+- 保留 36 题和原序列判定。完整三题使用重排 v2，前四候选各自的参考组总权重相同，查询不参与标准化。20 块特征包含间隔 2–5 的转移、三元组和步长转向。应用新库自带的判别截距，仅用 `calibration.transition_tau` 对修正后的全部 90 项分数归一化。部分有效只给初排，异常序列无排名。旧记录不重新评分。
+- 从固定的干净检出执行 `node scripts/refresh-golden.mjs /path/to/dubias`。脚本核对提交、库与校准绑定，调用共享 TypeScript 入口及其内置 WebAssembly 生成金样。诊断保留原始解析个数，只有要求长度内的前缀进入评分。生产程序直接使用原生 Rust。用 `cargo test --manifest-path backend/Cargo.toml --locked --test detector` 验证。
 
 ## v0.6.1 巡检异常和恢复
 
@@ -65,7 +72,7 @@ PLUGIN_CLI="$PWD/.tools/bin/cpr-plugin" bash scripts/package
 
 初始化待发消息、发送、自动和手动重试以及 `canRetry` 共用筛选规则。路由和仅由路由引起的恢复不进入摘要，空摘要改为 `not_needed`。保留中断提醒、既有判定及已投递结果。回切 v0.6.0 后新轮次重新遵循旧通知规则。
 
-## v0.6.0 多档参考与前四重排
+## v0.6.0 多档参考与前四重排（历史版本）
 
 固定使用 [Dubias 99c77bc](https://github.com/Ikaleio/dubias/tree/99c77bca4a9e07c9d17b9f3e44fd0c274e3356b7)。保留原有初排和 36 道挑战。重排模块移植自该提交的 `sdk/rust/src/rerank`，与初排共用 `features::positional_features`。Rust 直接读取内嵌的参考三元组，每个线程只缓存参考特征。上游 WebAssembly 仅用于生成 TypeScript 对照结果。
 
@@ -94,7 +101,7 @@ PLUGIN_CLI="$PWD/.tools/bin/cpr-plugin" bash scripts/package
 
 v0.5.2 的 history schema v2 将 records 数组上限扩至 40，插件迁移时逐键保留 v1 原值。前端在最近 40 条中计算通过率和疑似灰测率，两项共用有效分母。疑似灰测数为 routed 和 gray 的合计。`consistent`、`routed` 和 `gray` 计为通过，`degraded` 仅计入分母。旧版 `consistent` 和 `mismatch` 按当时的通过和未通过计入。其他状态不参与计算。
 
-`POST api/telegram/test` 只读检查 Bot 及目标聊天。轮次的 `canRetry` 控制手动重试入口。重试的正文沿用与发送相同的资格筛选。通知包括降智、路由、中断和恢复一致，疑似灰测只写历史。
+`POST api/telegram/test` 只读检查 Bot 及目标聊天。轮次的 `canRetry` 控制手动重试入口。重试的正文沿用与发送相同的资格筛选。该版本通知包括降智、路由、中断和恢复一致。v0.6.1 起路由静默。
 
 ## v0.3.1 参考库与历史兼容
 

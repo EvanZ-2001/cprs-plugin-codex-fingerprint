@@ -2,9 +2,9 @@
 
 在 [Codex Proxy RS](https://github.com/zyycn/codex-proxy-rs) 管理面板中，按账号运行模型数字指纹检测，支持单账号、批量、取消、持久化历史及定时巡检。
 
-指纹流程移植自 [CPA Codex 降智测试插件](https://github.com/haowang02/cpa-plugin-codex-candy-eval)，不包含糖果题或画鹈鹕。插件内置 Dubias 的 83 个候选和 3,925 条参考回答，支持跟随执行 Key 分组的定时指纹巡检及 Telegram 通知。检测不会修改账号状态、优先级或分组。
+指纹流程移植自 [CPA Codex 降智测试插件](https://github.com/haowang02/cpa-plugin-codex-candy-eval)，不包含糖果题或画鹈鹕。插件内置 Dubias 的 90 个候选和 4,357 条参考回答，支持跟随执行 Key 分组的定时指纹巡检及 Telegram 通知。检测不会修改账号状态、优先级或分组。
 
-v0.6.0 为 GPT-6 Astra、GPT-6.1 Sol、GPT-6.2 Sol、GPT-6.2 Astra 和 GPT-6.3 Astra 增加了 xhigh、max 参考。各档位共享相应模型的指纹身份。完整三题在初排后对前四个候选重排，再计算全部候选的库内概率。所有模型和档位继续使用 **80%** 认定门槛。
+GPT-6 Astra、GPT-6.1 Sol、GPT-6.2 Sol、GPT-6.2 Astra 和 GPT-6.3 Astra 包含 xhigh、max 参考。各档位共享相应模型的指纹身份。完整三题在初排后按候选均衡权重和数字序列转移对前四名重排，再计算全部候选的库内概率。所有模型和档位继续使用 **80%** 认定门槛。
 
 ![独立模拟预览](docs/images/preview-light.png)
 
@@ -12,10 +12,12 @@ v0.6.0 为 GPT-6 Astra、GPT-6.1 Sol、GPT-6.2 Sol、GPT-6.2 Astra 和 GPT-6.3 A
 
 ## 安装
 
-要求 **Codex Proxy RS >=3.39.0、<4.0.0**。当前提供 Linux x86_64 安装包。
+v0.7.0 要求 **Codex Proxy RS >=3.70.0、<4.0.0，且宿主支持 RPC v9**。安装包面向 Linux x86_64。仍使用 RPC v7 的旧宿主请选择 v0.6.1。
+
+如果升级宿主后插件提示“插件清单或协议版本不兼容”，请保留原配置，安装兼容包并在原实例确认切换版本。删除配置会删除该实例的私有历史。切换会保留启停状态，启用时请先核对巡检时段和待发通知。
 
 1. 打开宿主「插件管理」→ 安装 → GitHub
-2. 填写 `EvanZ-2001/cprs-plugin-codex-fingerprint`，选择最新稳定版
+2. 填写 `EvanZ-2001/cprs-plugin-codex-fingerprint`，选择与宿主协议匹配的版本
 3. 核对版本、平台及摘要，信任代码后安装
 4. 从左侧插件导航打开「Codex 指纹检测」
 
@@ -95,8 +97,8 @@ v0.6.1 起，只有降智视为模型异常。路由会静默结束该账号在�
 - 参考库只用于识别回答，能直接请求哪些模型取决于执行 Key 的模型目录。升级后仅新检测使用新库，历史保留原来的候选、概率和收录情况。
 - `gpt-6.3-astra` 与 `gpt-6.2-astra` 是独立候选。请求其中一款、另一款排名第一且达到 80% 时显示「路由」。排名第一但未达到 80% 时显示「疑似灰测新模型」。
 - `gpt-6-astra` 与 `gpt-6.1-sol` 双向视为一致，合并候选展示为 **`gpt-6-astra/6.1-sol`**；历史保留实际请求模型
-- 新增独立候选 `deepseek-v4.1-flash-1214`。沿用 `deepseek-flash` → `deepseek-v4.1-flash-1017` 的名称映射，若服务商已切换浮动别名，命中 1214 且达标时会提示路由。
-- 新库移除 `openpangu-2.0-pro` 和 `openpangu-2.0-flash`，旧记录保留当次的收录情况。
+- 独立候选包含 `deepseek-v4.1-flash-1214`。沿用 `deepseek-flash` → `deepseek-v4.1-flash-1017` 的名称映射，若服务商已切换浮动别名，命中 1214 且达标时会提示路由。
+- 当前参考库不包含 `openpangu-2.0-pro` 和 `openpangu-2.0-flash`，旧记录保留当次的收录情况。
 - 每账号保留最近 40 次记录，可展开查看挑战、回答、重试次数、耗时和参考库摘要；刷新或插件重启后仍可查看
 - 支持清空当前范围或全部历史，执行前需确认；正在检测的账号不能清空
 

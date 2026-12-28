@@ -35,6 +35,16 @@ fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
 }
 
 impl Decoded {
+    // 新库也携带旧算法温度，不能用它代替转移特征的校准
+    pub fn transition_tau(&self) -> Option<f64> {
+        if self.header["rerank_version"].as_u64() != Some(2) {
+            return None;
+        }
+        self.header["calibration"]["transition_tau"]
+            .as_f64()
+            .filter(|tau| (0.001..=1000.0).contains(tau))
+    }
+
     /// A number array: `{"$f32": offset, "n": length}`, or an inline array (the encoder keeps empty arrays inline).
     pub fn vec(&self, value: &Value) -> Option<Vec<f64>> {
         if let Some(offset) = value.get("$f32") {
@@ -167,6 +177,23 @@ impl Decoded {
 mod tests {
     use super::Decoded;
     use serde_json::json;
+
+    #[test]
+    fn transition_calibration_never_falls_back_to_legacy_temperature() {
+        let mut data = Decoded {
+            header: json!({"calibration":{"rerank_tau":4.3,"tau":6.7,"transition_tau":4.2}}),
+            floats: Vec::new(),
+        };
+        assert_eq!(data.transition_tau(), None);
+        data.header["rerank_version"] = json!(1);
+        assert_eq!(data.transition_tau(), None);
+        data.header["rerank_version"] = json!(2);
+        assert_eq!(data.transition_tau(), Some(4.2));
+        for invalid in [json!(null), json!(0), json!(-1), json!(1001), json!("4.2")] {
+            data.header["calibration"]["transition_tau"] = invalid;
+            assert_eq!(data.transition_tau(), None);
+        }
+    }
 
     #[test]
     fn rerank_requires_complete_triples_and_integer_words() {

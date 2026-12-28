@@ -29,12 +29,15 @@ fn turns(d: &[f64]) -> Vector {
 }
 
 fn features(xs: [&[u32]; 3]) -> Features {
-    let mut blocks = vec![vec![]; 17];
+    let mut blocks = vec![vec![]; 20];
     let mut summaries = vec![];
     for x in xs {
         let values: Vector = x.iter().map(|&u| u as f64).collect();
         summaries.push(context::describe(&values));
         for (block, values) in blocks.iter_mut().zip(sequence::features(x, &values)) {
+            block.push(values)
+        }
+        for (block, values) in blocks[17..].iter_mut().zip(sequence::transitions(x)) {
             block.push(values)
         }
     }

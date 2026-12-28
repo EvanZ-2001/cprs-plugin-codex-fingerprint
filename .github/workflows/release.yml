@@ -33,18 +33,13 @@ jobs:
       - run: cargo fmt --manifest-path backend/Cargo.toml --check
       - run: cargo clippy --manifest-path backend/Cargo.toml --all-targets --locked -- -D warnings
       - run: cargo test --manifest-path backend/Cargo.toml --locked
-      - name: Check version
+      - name: Verify release and install matching CLI
         run: |
-          python3 - <<'PY'
-          import json, os, tomllib
-          version = json.load(open('plugin.json'))['version']
-          assert os.environ['RELEASE_TAG'] == 'v' + version
-          assert json.load(open('frontend/package.json'))['version'] == version
-          assert tomllib.load(open('backend/Cargo.toml', 'rb'))['package']['version'] == version
-          lock = tomllib.load(open('backend/Cargo.lock', 'rb'))
-          assert next(p['version'] for p in lock['package'] if p['name'] == 'cprs-plugin-codex-fingerprint') == version
-          PY
-      - run: cargo install --locked --git https://github.com/zyycn/codex-proxy-rs.git --rev 7a32c6cec206939d6ecf97ea5d29fc1fdbeec3cf codex-proxy-plugin-cli --root .tools
+          version=$(node -p 'require("./plugin.json").version')
+          test "$RELEASE_TAG" = "v$version"
+          rev=$(python3 scripts/verify-package.py --sdk-rev)
+          cargo install --locked --git https://github.com/zyycn/codex-proxy-rs.git --rev "$rev" codex-proxy-plugin-cli --root .tools
+          echo "ARCHIVE=dist/evanz-2001.codex-fingerprint-$version-x86_64-unknown-linux-gnu.tar.gz" >> "$GITHUB_ENV"
       - run: PLUGIN_CLI="$PWD/.tools/bin/cpr-plugin" bash scripts/package
       - name: Check Linux ABI
         run: |
@@ -59,4 +54,4 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$RELEASE_TAG" dist/*.tar.gz dist/*.sha256 --verify-tag --title "$RELEASE_TAG" --notes-file release/notes.md
+        run: gh release create "$RELEASE_TAG" "$ARCHIVE" "$ARCHIVE.sha256" --verify-tag --title "$RELEASE_TAG" --notes-file release/notes.md

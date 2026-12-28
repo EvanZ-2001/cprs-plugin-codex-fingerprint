@@ -17,6 +17,21 @@ use tokio::{
 const PIPE_BUFFER_BYTES: usize = 1024 * 1024;
 pub type CallbackReply = Result<(Value, Vec<u8>), PluginFault>;
 
+pub fn hello(protocol_version: u32, configuration: Value) -> Frame {
+    Frame::control(Message::Hello {
+        handshake: Handshake {
+            protocol_version,
+            artifact_sha256: "a".repeat(64),
+            plugin_id: PLUGIN_ID.to_owned(),
+            instance_id: "test-instance".to_owned(),
+            generation: 1,
+            incarnation: "test-session".to_owned(),
+            configuration,
+            contributes: manifest().unwrap().contributes,
+        },
+    })
+}
+
 // 只替换宿主资源，不复制生产模块或扩大可见性
 pub struct Peer {
     reader: ReadHalf<DuplexStream>,
@@ -34,15 +49,15 @@ impl Peer {
     }
 
     pub async fn configured(configuration: Value) -> Self {
-        let plugin_configuration = configuration.clone();
         let (host, transport) = tokio::io::duplex(PIPE_BUFFER_BYTES * 2);
         let (reader, writer) = tokio::io::split(transport);
         let task = tokio::spawn(async move {
             let session = PluginSession::accept(reader, writer, SessionConfig::default())
                 .await
                 .unwrap();
+            let configuration = session.handshake().configuration.clone();
             session
-                .run(plugin_with_configuration(plugin_configuration).unwrap())
+                .run(plugin_with_configuration(configuration).unwrap())
                 .await
                 .unwrap();
         });
@@ -56,20 +71,7 @@ impl Peer {
             suspended: BTreeMap::new(),
             callbacks: BTreeMap::new(),
         };
-        let manifest = manifest().unwrap();
-        peer.send(Frame::control(Message::Hello {
-            handshake: Handshake {
-                protocol_version: PROTOCOL_VERSION,
-                artifact_sha256: "a".repeat(64),
-                plugin_id: PLUGIN_ID.to_owned(),
-                instance_id: "test-instance".to_owned(),
-                generation: 1,
-                incarnation: "test-session".to_owned(),
-                configuration,
-                contributes: manifest.contributes,
-            },
-        }))
-        .await;
+        peer.send(hello(PROTOCOL_VERSION, configuration)).await;
         let Message::Ready { call_budgets, .. } = peer.receive().await.message else {
             panic!("预期插件握手完成");
         };

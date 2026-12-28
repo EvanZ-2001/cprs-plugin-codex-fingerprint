@@ -39,6 +39,11 @@ const { analyzeSharedOutputs } = await import(new URL('shared-detector.ts', sour
 const bank = JSON.parse(bankBytes)
 const detector = decodeDetector(detectorBytes)
 const { calibration } = detector
+assert.equal(detector.rerank_version, 2)
+assert.equal(detector.base_sha256, version.base_sha256)
+assert.equal(calibration.fit_groups, 1429)
+assert.equal(detector.model_ids.length, 90)
+assert.deepEqual(detector.response_counts, bank.models.map(model => model.response_count))
 assert.equal(digest(readFileSync(resolve(checkout, 'data/unified_reference.jsonl'))), version.source_reference_sha256)
 assert.equal(bank.reference_sha256, version.source_reference_sha256)
 assert.equal(detector.source_reference_sha256, bank.reference_sha256)
@@ -49,7 +54,7 @@ assert.equal(calibration.binding.reference_sha256, bank.reference_sha256)
 assert.deepEqual(calibration.binding.model_ids, detector.model_ids)
 assert.equal(detector.rerank.length, bank.models.length)
 assert.equal(detector.rerank.reduce((sum, row) => sum + row[0], 0), calibration.fit_groups)
-assert.ok(Number.isFinite(calibration.rerank_tau) && calibration.rerank_tau > 0)
+assert.ok(Number.isFinite(calibration.transition_tau) && calibration.transition_tau >= 0.001 && calibration.transition_tau <= 1000)
 assert.deepEqual(read('backend/data/models.json'), {
   built_at: bank.built_at,
   models: bank.models.map(({ id, display_name, family, family_name, response_count }) =>
@@ -59,7 +64,7 @@ const path = 'backend/tests/detector/golden.json'
 const cases = read(path).map(({ name, outputs }) => {
   const result = analyzeSharedOutputs(outputs, bank, detector, { allowPartial: true })
   if (result.used_outputs === 3 && result.sequence.model_like)
-    assert.equal(result.calibration?.tau, calibration.rerank_tau)
+    assert.equal(result.calibration?.tau, calibration.transition_tau)
   // 插件保存已完成的挑战数和有限的诊断字段。「不像语言模型」由界面显示。
   const expected = {
     decision: result.decision ?? '',

@@ -116,6 +116,27 @@ fn coverage_uses_the_bank_that_created_the_record() {
     let bank64 = "sha256:9ac93e5e580f5bac887f97a20bfae15d0a3ad08c6372e4b3552fce6708078a80";
     let bank75 = "sha256:a55d4bb275b09b630d9deeeac5a119077869a40dc65132ffff0ab87e58b7c9e9";
     let bank82 = "sha256:46b98a0851359027e78ae621a21568a718e98ba5475140712630c48d85880b22";
+    let bank83 = "sha256:a209ffa4f8b88620c884bbb3ae4494308b2a81d95996672f034413cb759ebf0f";
+    for name in [
+        "gemini-helium",
+        "claude-opus-5.6",
+        "claude-sonnet-5.6",
+        "mistral-5-flash",
+        "mistral-5-nano",
+        "kimi-k3.2-flash",
+        "hy4.1-flash",
+    ] {
+        assert_eq!(detector::coverage_at(bank83, name), Some(false));
+        assert!(detector::covers(name));
+    }
+    assert_eq!(
+        detector::coverage_at(bank83, "openai/GPT-6.1-SOL"),
+        Some(true)
+    );
+    assert_eq!(
+        detector::coverage_at(bank83, "deepseek-v4.1-flash-1214"),
+        Some(true)
+    );
     let bank84 = "sha256:0dd5c242c23eeda1b936e200faaf665e54fca95e2787065127c005e6dd346236";
     for name in ["openpangu-2.0-flash", "openpangu-2.0-pro"] {
         assert_eq!(detector::coverage_at(bank84, name), Some(true));
@@ -182,4 +203,41 @@ fn coverage_uses_the_bank_that_created_the_record() {
     assert!(!detector::equivalent("gpt-6.2-sol", "gpt-6.2-astra"));
     assert!(!detector::covers("unlisted-test-model"));
     assert_eq!(detector::coverage_at("other", "gpt-6.2-sol"), None);
+}
+
+#[test]
+fn transition_scores_keep_routing_separate_from_degradation() {
+    use cprs_plugin_codex_fingerprint::storage::{Assessment, RULE_VERSION, Verdict};
+
+    let cases: Vec<Value> = serde_json::from_slice(include_bytes!("detector/golden.json")).unwrap();
+    for (sample, request, verdict) in [
+        ("transition-gpt-5.4:group-2", "gpt-5.4", Verdict::Routed),
+        (
+            "transition-qwen3.8-flash:group-2",
+            "qwen3.8-flash",
+            Verdict::Routed,
+        ),
+        (
+            "transition-gpt-6.2-sol:group-1",
+            "gpt-6.2-sol",
+            Verdict::Gray,
+        ),
+        (
+            "transition-gpt-6.3-astra:xhigh:group-1:112",
+            "gpt-6.3-astra",
+            Verdict::Routed,
+        ),
+    ] {
+        let case = cases.iter().find(|row| row["name"] == sample).unwrap();
+        let inputs: Vec<Output> = serde_json::from_value(case["outputs"].clone()).unwrap();
+        let result = detector::analyze(&inputs).unwrap();
+        let assessment = Assessment::from_candidate(
+            request,
+            &result.prediction,
+            result.probability,
+            RULE_VERSION,
+        )
+        .unwrap();
+        assert_eq!(assessment.verdict, verdict, "{sample}");
+    }
 }

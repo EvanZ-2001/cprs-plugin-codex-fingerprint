@@ -133,6 +133,12 @@ impl FakeHost {
                     let mut error =
                         PluginFault::new(ErrorCode::Rejected, "private data must not be persisted");
                     error.http_status = Some(429);
+                    error.response = Some(Box::new(gateway_plugin_sdk::FaultResponse {
+                        status: 429,
+                        content_type: Some(b"text/plain".to_vec()),
+                        headers: Vec::new(),
+                        body: b"private upstream response".to_vec(),
+                    }));
                     return Err(error);
                 }
                 Ok((
@@ -335,6 +341,17 @@ async fn quota_rejection_is_not_retried_or_saved_with_private_error() {
     let record = &fake.state["history:test-account"].1["records"][0];
     assert_eq!(record["status"], "failed");
     assert!(!record.to_string().contains("private data"));
+    let (status, detail) = peer
+        .api(
+            "POST",
+            "api/record",
+            Some(json!({"accountId":"test-account","id":record["id"]})),
+            |method, params, payload| fake.callback(method, params, payload),
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert!(!detail.to_string().contains("private"));
+    assert!(detail.to_string().contains("HTTP 429"));
 }
 
 #[tokio::test]
@@ -1291,5 +1308,238 @@ async fn history_migration_keeps_every_key_only_for_the_supported_transition() {
         } else {
             assert!(matches!(frame.message, Message::Error { .. }));
         }
+    }
+}
+
+#[tokio::test]
+async fn executable_requires_rpc_v9_and_publishes_budgets() {
+    use gateway_plugin_sdk::{
+        Frame, Message,
+        client::{read_frame, write_frame},
+    };
+    use std::{process::Stdio, time::Duration};
+    use tokio::{process::Command, time::timeout};
+
+    for protocol in [7, 9] {
+        let mut process = Command::new(env!("CARGO_BIN_EXE_cprs-plugin-codex-fingerprint"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut input = process.stdin.take().unwrap();
+        let mut output = process.stdout.take().unwrap();
+        timeout(Duration::from_secs(10), async {
+            write_frame(&mut input, &support::hello(protocol, json!({})))
+                .await
+                .unwrap();
+            if protocol == 9 {
+                let Message::Ready {
+                    protocol_version,
+                    incarnation,
+                    call_budgets,
+                } = read_frame(&mut output).await.unwrap().message
+                else {
+                    panic!("未收到 Ready")
+                };
+                assert_eq!(protocol_version, 9);
+                assert_eq!(incarnation, "test-session");
+                assert_eq!(call_budgets[&Stage::Management], 120_000);
+                assert_eq!(call_budgets[&Stage::Maintenance], 7_200_000);
+                write_frame(&mut input, &Frame::control(Message::Shutdown))
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(process.wait().await.unwrap().success(), protocol == 9);
+        })
+        .await
+        .expect("插件握手或退出超时");
+    }
+}
+
+#[tokio::test]
+async fn directory_preserves_auth_headers_and_limits_total_body_across_chunks() {
+    let mut peer = Peer::start().await;
+    let mut fake = FakeHost::default();
+    let auth = json!({"name":"authorization","value":"AP8="});
+    for total in [1024 * 1024, 1024 * 1024 + 1] {
+        let mut reads = 0;
+        let mut requests = 0;
+        let mut offset = 0;
+        let request = json!({
+            "method":"GET", "path":"api/snapshot", "query":"",
+            "headers":[auth, {"name":"x-ignore","value":"YQ=="}]
+        });
+        let reply = peer
+            .call_with(
+                "management.handle",
+                Stage::Management,
+                request,
+                vec![],
+                |method, params, payload| {
+                    if method == "host.http.dispatch" {
+                        assert_eq!(params["headers"], json!([auth]));
+                        requests += 1;
+                        offset = 0;
+                        let response = fake.callback(method, params, payload)?;
+                        fake.body.resize(total, b' ');
+                        return Ok(response);
+                    }
+                    if method == "host.http.body_read" {
+                        assert_eq!(params["maximum_bytes"], 256 * 1024);
+                        reads += 1;
+                        let end = (offset + 256 * 1024).min(total);
+                        let data = fake.body[offset..end].to_vec();
+                        offset = end;
+                        return Ok((json!({"eof":data.is_empty(),"trailers":null}), data));
+                    }
+                    fake.callback(method, params, payload)
+                },
+            )
+            .await;
+        if total == 1024 * 1024 {
+            assert_eq!(support::result(&reply)["status"], 200);
+            assert_eq!((requests, reads), (2, 10));
+        } else {
+            assert_eq!(support::result(&reply)["status"], 502);
+            assert_eq!((requests, reads), (1, 5));
+        }
+    }
+}
+
+#[tokio::test]
+async fn capacity_during_stream_read_closes_each_stream_without_resubmission() {
+    let mut peer = Peer::start().await;
+    let mut fake = FakeHost {
+        allowed: true,
+        ..FakeHost::default()
+    };
+    let (status, _) = peer
+        .api("POST", "api/run", Some(run("test-group")), |m, p, b| {
+            fake.callback(m, p, b)
+        })
+        .await;
+    assert_eq!(status, 200);
+    let mut reads = HashMap::new();
+    peer.call_with(
+        "plugin.reconcile",
+        Stage::Maintenance,
+        json!({}),
+        vec![],
+        |method, params, payload| {
+            if method == "host.model.stream_read" {
+                let stream = params["stream"].as_str().unwrap().to_owned();
+                let count = reads.entry(stream).or_insert(0);
+                *count += 1;
+                if *count == 1 {
+                    let batch = ModelEventBatch {
+                        events: vec![ExecutionEvent::canonical(CanonicalEvent::TextDelta {
+                            index: 0,
+                            text: "123".into(),
+                        })],
+                    };
+                    return Ok((json!({"events":1,"end":false}), batch.encode().unwrap()));
+                }
+                return Err(PluginFault::new(ErrorCode::Capacity, "容量不足"));
+            }
+            fake.callback(method, params, payload)
+        },
+    )
+    .await;
+    assert_eq!(fake.executions, 3);
+    assert_eq!(fake.closes, 3);
+    assert_eq!(reads.len(), 3);
+    assert!(reads.values().all(|&n| n == 2));
+    assert_eq!(
+        fake.state["history:test-account"].1["records"][0]["status"],
+        "failed"
+    );
+}
+
+#[tokio::test]
+async fn directory_reads_second_page_for_accounts_and_groups() {
+    let mut peer = Peer::start().await;
+    let mut fake = FakeHost::default();
+    let mut pages = Vec::new();
+    let (status, snapshot) = peer
+        .api("GET", "api/snapshot", None, |method, params, payload| {
+            let reply = fake.callback(method, params, payload)?;
+            if method == "host.http.dispatch" {
+                let uri = params["uri"].as_str().unwrap();
+                let page = uri.split("page=").nth(1).unwrap();
+                pages.push(page.to_owned());
+                let indices = match page {
+                    "1&pageSize=200" => 0..200,
+                    "2&pageSize=200" => 200..201,
+                    _ => panic!("意外的目录页 {page}"),
+                };
+                let items: Vec<_> = indices
+                    .map(|index| {
+                        json!({
+                            "id": format!("id-{index}"),
+                            "name": format!("name-{index}"),
+                            "groups": [],
+                            "enabled": true,
+                        })
+                    })
+                    .collect();
+                fake.body = serde_json::to_vec(&json!({"data":{"items":items}})).unwrap();
+            }
+            Ok(reply)
+        })
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(pages.len(), 4);
+    for key in ["accounts", "groups"] {
+        assert_eq!(snapshot[key].as_array().unwrap().len(), 201);
+        assert_eq!(snapshot[key][200]["id"], "id-200");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn model_timeout_stops_after_three_attempts_and_releases_streams() {
+    let mut peer = Peer::start().await;
+    let mut fake = FakeHost {
+        allowed: true,
+        ..Default::default()
+    };
+    let (status, _) = peer
+        .api(
+            "POST",
+            "api/run",
+            Some(run("test-group")),
+            |method, params, payload| fake.callback(method, params, payload),
+        )
+        .await;
+    assert_eq!(status, 200);
+    peer.call_with(
+        "plugin.reconcile",
+        Stage::Maintenance,
+        json!({}),
+        Vec::new(),
+        |method, params, payload| {
+            if method == "host.model.stream_read" {
+                return Err(PluginFault::new(ErrorCode::Timeout, "读取模型流超时"));
+            }
+            fake.callback(method, params, payload)
+        },
+    )
+    .await;
+    assert_eq!(fake.executions, 9);
+    assert_eq!(fake.closes, 9);
+    let record = &fake.state["history:test-account"].1["records"][0];
+    assert_eq!(record["status"], "failed");
+    let (status, detail) = peer
+        .api(
+            "POST",
+            "api/record",
+            Some(json!({"accountId":"test-account","id":record["id"]})),
+            |method, params, payload| fake.callback(method, params, payload),
+        )
+        .await;
+    assert_eq!(status, 200);
+    for sample in detail["samples"].as_array().unwrap() {
+        assert_eq!(sample["attempts"], 3);
     }
 }

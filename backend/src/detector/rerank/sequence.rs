@@ -403,6 +403,31 @@ fn variation(x: &[f64]) -> Vector {
     out
 }
 
+// 把 1–355 等分为五档，保留时间顺序，按间隔分别累计转移频率
+pub(super) fn transitions(x: &[u32]) -> [Vector; 3] {
+    let bins: Vec<_> = x.iter().map(|&v| ((v - 1) / 71) as usize).collect();
+    let mut pairs = vec![0.; 4 * 25];
+    for lag in 2..=5 {
+        for i in lag..x.len() {
+            let cell = 25 * (lag - 2) + 5 * bins[i - lag] + bins[i];
+            pairs[cell] += 1. / (x.len() - lag) as f64;
+        }
+    }
+
+    // 连续三元组和步长转向描述前两步对下一步的影响
+    let mut triples = vec![0.; 125];
+    let mut moves = vec![0.; 4 * 2 * 3];
+    let weight = 1. / (x.len() - 2) as f64;
+    for (v, b) in x.windows(3).zip(bins.windows(3)) {
+        triples[25 * b[0] + 5 * b[1] + b[2]] += weight;
+        let previous = v[1].abs_diff(v[0]) as usize * 4 / 355;
+        let next = v[2].abs_diff(v[1]) as usize * 3 / 355;
+        let turn = usize::from(v[1] > v[0].max(v[2]) || v[1] < v[0].min(v[2]));
+        moves[6 * previous + 3 * turn + next] += weight;
+    }
+    [pairs, triples, moves]
+}
+
 fn summary(x: &[f64]) -> Vector {
     let n = x.len();
     let u = series(n, |i| (x[i] - 178.) / 177.);

@@ -3,12 +3,12 @@
   "name": "codex-fingerprint",
   "displayName": "Codex 指纹检测",
   "publisher": "evanz-2001",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "按账号检测Codex指纹，支持动态Key分组巡检和Telegram通知",
   "license": "MIT",
   "author": "EvanZ-2001",
   "engines": {
-    "codex-proxy-rs": ">=3.39.0, <4.0.0"
+    "codex-proxy-rs": ">=3.70.0, <4.0.0"
   },
   "main": "bin/plugin",
   "runtime": "trustedProcess",
